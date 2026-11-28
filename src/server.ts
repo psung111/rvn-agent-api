@@ -64,6 +64,7 @@ import {
   holdAgingConfigFromEnv,
   type HoldAgingInfo,
 } from './approvals/hold-aging.js';
+import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
 import { webhookDispatcherFromEnv, type WebhookEvent } from './webhooks/dispatcher.js';
 import { parseCallbackData, formatResolvedMessage, type CallbackAction } from './approvals/callbacks.js';
 import { TelegramApi } from './approvals/telegram-api.js';
@@ -88,6 +89,11 @@ const retention = retentionConfigFromEnv();
 // alertAfterMs gets one Telegram reminder + one intent.hold_aging webhook
 // event, audited as HOLD_AGING_ALERT; the sweep runs on an interval.
 const holdAging = holdAgingConfigFromEnv();
+// Hold expiry (v0.44.0): a hold whose decision TTL has passed is resolved
+// as DENY with DECISION_EXPIRED by a sweep on an interval — the pending
+// list only ever holds actionable intents. The deadline is the decision's
+// own expiresAtMs, so the only config is the sweep interval.
+const holdExpiry = holdExpiryConfigFromEnv();
 // Policy history (v0.35.0): superseded versions kept per agent, so a bad
 // change is one rollback call to undo. The '*' default is never archived.
 const policyHistoryLimit = policyHistoryLimitFromEnv();
@@ -155,6 +161,9 @@ async function main() {
       (approvalNotifier.enabled || webhookDispatcher.enabled
         ? ''
         : ' (no Telegram notifier or webhook configured — alerts audit only)'),
+  );
+  app.log.info(
+    `hold expiry: check every ${holdExpiry.checkIntervalMs}ms (expired holds resolve as DENY with DECISION_EXPIRED)`,
   );
   app.log.info(
     auth.enabled
@@ -876,6 +885,9 @@ async function main() {
         // An alert is useful when at least one channel can carry it;
         // with neither configured the sweep still audits HOLD_AGING_ALERT.
         enabled: approvalNotifier.enabled || webhookDispatcher.enabled,
+      },
+      holdExpiry: {
+        checkIntervalMs: holdExpiry.checkIntervalMs,
       },
       policyHistory: {
         limit: policyHistoryLimit,
@@ -1809,6 +1821,53 @@ async function main() {
     });
     return { record: publicApiKey({ ...record, revokedAtMs }) };
   });
+
+  /**
+   * Hold-expiry sweep (v0.44.0): resolve holds whose decision TTL has
+   * passed as DENY with reason code DECISION_EXPIRED. The audit entry
+   * mirrors the approval-time DENY shape (a DECISION with kind DENY,
+   * `expired: true`) and the webhook is the existing `intent.denied`
+   * event, so subscribers learn the hold ended without a new event
+   * type to subscribe to — the reason code is what distinguishes an
+   * expiry from an owner deny. The sweep runs on a small interval
+   * inside the server (unref'd) and once at boot, before the aging
+   * sweep, so a hold that is both expired and aging-due expires
+   * instead of alerting. A sweep failure is logged, never thrown into
+   * a request.
+   */
+  const checkHoldExpiryOnce = async (): Promise<void> => {
+    try {
+      const pending = await store.intents.expiredPending();
+      await checkHoldExpiry({
+        pending,
+        expire: async (intent, decision) => {
+          const expired: Decision = {
+            ...decision,
+            kind: 'DENY',
+            reasonCodes: ['DECISION_EXPIRED', ...decision.reasonCodes],
+          };
+          await store.audit.append('DECISION', intent.id, intent.agentId, {
+            kind: 'DENY',
+            reasonCodes: expired.reasonCodes,
+            expired: true,
+          });
+          await store.intents.putDecision(intent.id, expired);
+          await deliverWebhook('intent.denied', intent, { decision: expired });
+        },
+        log: (message) => app.log.warn(message),
+      });
+    } catch (err) {
+      app.log.error({ err }, 'hold-expiry check failed');
+    }
+  };
+  const holdExpiryTimer = setInterval(() => {
+    void checkHoldExpiryOnce();
+  }, holdExpiry.checkIntervalMs);
+  holdExpiryTimer.unref();
+  // Sweep once at boot, before the aging sweep: holds that expired while
+  // the server was down leave the pending list promptly instead of
+  // alerting first.
+  void checkHoldExpiryOnce();
 
   /**
    * Hold-aging sweep (v0.34.0): re-notify approvers about holds that have

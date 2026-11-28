@@ -334,6 +334,21 @@ restart cannot lose it or double-fire it. `/v1/health` reports
 `holdAging` (threshold, interval, whether any channel is configured).
 Verify with `pnpm test:hold-aging`.
 
+## Hold expiry
+
+A decision's TTL (`decisionTtlSeconds`, 60s on the default policy) already
+makes approving a stale hold fail with 410 — but before v0.44.0 nothing
+ever closed the hold, so it sat in the pending list forever. The server
+now sweeps expired holds every `RVN_HOLD_EXPIRY_CHECK_MS` (default
+60000) and once at boot, resolving each as DENY with reason code
+`DECISION_EXPIRED`: audited as a `DECISION` with `expired: true` and
+announced with the existing `intent.denied` webhook event, so subscribers
+learn the hold ended (the reason code is what distinguishes an expiry
+from an owner deny). The sweep runs before the aging sweep at boot, so a
+hold that is both expired and aging-due expires instead of alerting.
+`/v1/health` reports `holdExpiry` (the sweep interval). Verify with
+`pnpm test:hold-expiry`.
+
 ## Webhooks
 
 Set `RVN_WEBHOOK_URL` and the API POSTs decision/execution events to it

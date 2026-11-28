@@ -131,6 +131,16 @@ class PostgresIntentStore implements IntentStore {
     );
     return rows.map((r) => ({ intent: r.intent as RvnIntent, decision: r.decision as Decision }));
   }
+  async expiredPending(nowMs: number = Date.now()): Promise<Array<{ intent: RvnIntent; decision: Decision }>> {
+    const { rows } = await this.pool.query(
+      `SELECT i.intent, d.decision FROM intents i
+       JOIN decisions d ON d.intent_id = i.id
+       WHERE d.decision->>'kind' = 'REQUIRE_APPROVAL'
+         AND (d.decision->>'expiresAtMs')::bigint <= $1`,
+      [nowMs],
+    );
+    return rows.map((r) => ({ intent: r.intent as RvnIntent, decision: r.decision as Decision }));
+  }
   async history(agentId: string, limit = 200): Promise<RvnIntent[]> {
     const n = Math.min(Math.max(limit, 1), 1000);
     const { rows } = await this.pool.query(

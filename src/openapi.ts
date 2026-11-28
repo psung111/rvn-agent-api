@@ -39,13 +39,16 @@ export const REASON_CODES = [
   // Approval-path outcomes, recorded on the resolved decision
   'DENIED_BY_OWNER',
   'APPROVED',
+  // Hold expiry (v0.44.0): a hold whose decision TTL passed, resolved by
+  // the sweep as DENY
+  'DECISION_EXPIRED',
 ] as const;
 
 export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.43.0',
+    version: '0.44.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +

@@ -60,6 +60,16 @@ class MemoryIntentStore implements IntentStore {
     }
     return out;
   }
+  async expiredPending(nowMs: number = Date.now()): Promise<Array<{ intent: RvnIntent; decision: Decision }>> {
+    const out: Array<{ intent: RvnIntent; decision: Decision }> = [];
+    for (const [id, intent] of this.intents) {
+      const d = this.decisions.get(id);
+      if (d && d.kind === 'REQUIRE_APPROVAL' && nowMs > d.expiresAtMs) {
+        out.push({ intent, decision: d });
+      }
+    }
+    return out;
+  }
   async history(agentId: string, limit = 200): Promise<RvnIntent[]> {
     const n = Math.min(Math.max(limit, 1), 1000);
     return [...this.intents.values()]

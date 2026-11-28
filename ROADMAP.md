@@ -1218,6 +1218,87 @@ and logs the result in CHANGELOG.md.
     complete; the next top item is the first of the five newly appended
     backlog items below.
 
+- [ ] **Hold expiry — auto-deny stale holds** — a decision's TTL
+  (`decisionTtlSeconds`, 60s on the default policy) already makes
+  approving a stale hold fail with 410, but nothing ever closes the
+  hold: it sits in the pending list forever, approvers keep seeing an
+  intent they can no longer act on, and no audit entry or webhook
+  records that it died. Add a sweep that resolves expired holds as
+  DENY with reason code `DECISION_EXPIRED` (audited as a DECISION with
+  `expired: true`, `intent.denied` webhook), so the pending list only
+  ever holds actionable intents. No new route or tool: expiry is a
+  server sweep, and the adapters keep the "cover every route"
+  invariant unchanged.
+  - [x] 2026-11-28 — v0.44.0 hold expiry (slice 1, item partial):
+    new `src/approvals/hold-expiry.ts` — `holdExpiryConfigFromEnv()`
+    (lenient: `RVN_HOLD_EXPIRY_CHECK_MS`, default 60000, 1000..1h),
+    `isHoldExpired()` (REQUIRE_APPROVAL past its own `expiresAtMs`),
+    and the `checkHoldExpiry()` sweep worker. The server resolves each
+    expired hold as DENY with reason code `DECISION_EXPIRED` (audited
+    as a DECISION with `expired: true`, announced with the existing
+    `intent.denied` webhook event — the reason code is what
+    distinguishes an expiry from an owner deny, so no new event type
+    to subscribe to). The sweep runs on an `unref`'d interval plus once
+    at boot, before the aging sweep, so a hold that is both expired and
+    aging-due expires instead of alerting. `/v1/health` reports
+    `holdExpiry`. No new route or tool; the new reason code is in the
+    OpenAPI enum (the drift test covers it) so `GET /v1/metrics`
+    counts expiries as DENYs with that reason automatically. The sweep
+    needed a new store seam — `pending()` on both backends deliberately
+    excludes expired holds, so the sweep could never see one — new
+    `expiredPending` on the `IntentStore` interface (memory + Postgres,
+    the exact complement of `pending()` over held intents), with new
+    checks in `pnpm test:store` (both backends). Verified with new
+    `pnpm test:hold-expiry` (`demo/hold-expiry-test.ts`, 35 checks:
+    config parsing, expiry detection incl. the strictly-past boundary,
+    sweep-worker units, and a booted-API integration — a hold on a 2s
+    TTL leaves pending as a DENY with DECISION_EXPIRED, audited with
+    `expired: true`, one `intent.denied` webhook, approving afterwards
+    is a 409, and a second hold on a restored 60s TTL stays pending);
+    `pnpm demo`, `pnpm mcp-smoke`, and every `test:*` suite still
+    green. Two findings from the test before landing: the first run
+    proved the sweep could never see an expired hold through
+    `pending()` (that is what the new seam fixes), and the integration
+    initially asserted the audit/webhook immediately after the hold
+    dropped out of `pending()` — which excludes expired holds up to a
+    sweep tick before the sweep resolves them — so the test now polls
+    for the resolution itself. The backlog was empty at the start of
+    this session (every item complete; the v0.43.0 note pointed at five
+    newly appended items that were never actually written), so the five
+    items below were appended from real product needs. Remainder: a
+    Telegram expiry notice on the hold message, and an expiry count in
+    `GET /v1/metrics`.
+  - Remainder: a Telegram expiry notice on the hold message (edited
+    in place, like the resolve path), and an expiry count in
+    `GET /v1/metrics`.
+- [ ] **Prometheus-format metrics export** — `GET /v1/metrics` is JSON,
+  so an operator running Prometheus/Grafana has to scrape it through
+  a shim. Add `GET /v1/metrics/prometheus` serving the same counts in
+  the Prometheus exposition format (`text/plain`), read-only and
+  unauthenticated like `/v1/metrics`, plus a `get_metrics_prometheus`
+  MCP tool and LangChain client method + tool.
+- [ ] **Restricted assets: freeze/unfreeze** — ravend's restricted-asset
+  verbs (`freeze` / `unfreeze` an address, qualifier and tag checks)
+  are not exposed anywhere in the API, so an agent managing a
+  restricted asset cannot freeze a compromised address through the
+  policy-gated flow. Expose freeze/unfreeze as policy-gated intents
+  (new intent kind, evaluated like a transfer for caps and
+  allowlisting), with the same hold/approve/audit/webhook treatment.
+- [ ] **Operator CLI** — operators still hand-roll curl against the
+  API for the everyday jobs: list pending holds, approve/deny one,
+  verify the audit chain, read/set a policy. Add a small `pnpm cli`
+  (stdlib-only, talks to the REST API over localhost, reuses the
+  LangChain client's transport) covering those four jobs, so the
+  README's curl examples become one-liners.
+- [ ] **IPFS metadata verification for issue intents** — `ipfsHash` is
+  accepted blind today: an agent can mint an asset pointing at a hash
+  that resolves to nothing (or to the wrong content) and only find
+  out later. Verify the hash resolves through a configured IPFS
+  gateway at simulate/submit time (and optionally fetch-and-hash the
+  content against an expected digest), reporting the verdict in the
+  `funding`-style object, so a dead hash holds or denies instead of
+  minting.
+
 ## Done
 
 - [x] 2026-10-20 — v0.5.0 Telegram approvals (slice 2, item complete): hold

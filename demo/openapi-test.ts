@@ -173,7 +173,7 @@ async function main(): Promise<void> {
     'DESTINATION_BLOCKED', 'ASSET_NAME_REJECTED', 'NON_POSITIVE_QTY',
     'ISSUE_CAP_EXCEEDED', 'DAILY_ISSUE_BUDGET_EXCEEDED', 'TRANSFER_CAP_EXCEEDED',
     'INSUFFICIENT_ASSET_BALANCE', 'INSUFFICIENT_RVN_BALANCE',
-    'RATE_LIMIT_EXCEEDED', 'DENIED_BY_OWNER', 'APPROVED',
+    'RATE_LIMIT_EXCEEDED', 'DENIED_BY_OWNER', 'APPROVED', 'DECISION_EXPIRED',
   ];
   const codeSet = new Set<string>(REASON_CODES);
   const missingCodes = expectedCodes.filter((c) => !codeSet.has(c));

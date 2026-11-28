@@ -1,5 +1,87 @@
 # Changelog
 
+## 2026-11-28 — v0.44.0 (Hold expiry, slice 1 — item partial)
+
+- Hold expiry: a decision's TTL already made approving a stale hold fail
+  with 410, but nothing ever closed the hold — it sat in the pending
+  list forever, approvers kept seeing an intent they could no longer act
+  on, and no audit entry or webhook recorded that it died. New
+  `src/approvals/hold-expiry.ts` — `holdExpiryConfigFromEnv()` (lenient:
+  `RVN_HOLD_EXPIRY_CHECK_MS`, default 60000, 1000..1h; invalid values
+  fall back, never a startup crash), `isHoldExpired()` (REQUIRE_APPROVAL
+  past its own `expiresAtMs`), and the `checkHoldExpiry()` sweep worker.
+  The server resolves each expired hold as DENY with reason code
+  `DECISION_EXPIRED` (audited as a DECISION with `expired: true`, and
+  announced with the existing `intent.denied` webhook event — the reason
+  code is what distinguishes an expiry from an owner deny, so no new
+  event type to subscribe to). The sweep runs on an `unref`'d interval
+  inside the server plus once at boot, before the aging sweep, so a hold
+  that is both expired and aging-due expires instead of alerting.
+  `/v1/health` reports `holdExpiry` (the sweep interval). No new route
+  or tool: the adapters keep the "cover every route" invariant
+  unchanged, and the new reason code is in the OpenAPI enum (the drift
+  test covers it) so `GET /v1/metrics` counts expiries as DENYs with
+  that reason automatically.
+- The sweep needed a new store seam: `pending()` on both backends
+  deliberately excludes expired holds, so the sweep could never see
+  one. New `expiredPending` on the `IntentStore` interface (memory +
+  Postgres, the exact complement of `pending()` over held intents) and
+  new checks for it in `pnpm test:store` (both backends).
+- `initialize` now reports server version 0.44.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README gained a
+  "Hold expiry" section.
+- New `pnpm test:hold-expiry` (`demo/hold-expiry-test.ts`, 35 checks):
+  config parsing, expiry detection incl. the strictly-past boundary and
+  ALLOW/DENY never expiring as holds, sweep-worker units (expires only
+  the due hold, a failing expiry never blocks the next hold and is not
+  counted, empty pending is a quiet no-op), and a booted-API
+  integration — a hold on a 2s TTL leaves pending as a DENY with
+  DECISION_EXPIRED, audited with `expired: true`, one `intent.denied`
+  webhook carrying the expired decision, approving afterwards is a 409,
+  and a second hold on a restored 60s TTL stays pending through the
+  same sweeps. `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:quorum`, `pnpm test:auth`, `pnpm test:mcp-auth`,
+  `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:hold-expiry` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration, and the new
+  Postgres `expiredPending` query is the same shape as `pending()` with
+  the comparison flipped — it is NOT verified against a live Postgres.
+  Two real findings from the test before landing: the first run proved
+  the sweep could never see an expired hold through `pending()` (that
+  is what the new seam fixes), and the integration initially asserted
+  the audit/webhook immediately after the hold dropped out of
+  `pending()` — which excludes expired holds up to a sweep tick before
+  the sweep resolves them — so the test now polls for the resolution
+  itself. Two version stragglers caught by the drift checks and fixed
+  in the same session: the mcp-auth and mcp-smoke version expectations,
+  both now 0.44.0.
+- The backlog was empty at the start of this session (every item
+  complete; the v0.43.0 note pointed at five newly appended items that
+  were never actually written), so five new items were appended to
+  ROADMAP.md from real product needs: hold expiry (this slice),
+  Prometheus-format metrics export, restricted-asset freeze/unfreeze,
+  an operator CLI, and IPFS metadata verification for issue intents.
+- Remainder of the hold-expiry item: a Telegram expiry notice on the
+  hold message (edited in place, like the resolve path), and an expiry
+  count in `GET /v1/metrics`.
+
 ## 2026-11-27 — v0.43.0 (Per-agent ravend wallets on a real node, slice 3 — item complete)
 
 - Per-agent ravend wallets on a real node: the funding check is no

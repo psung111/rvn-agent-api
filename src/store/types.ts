@@ -31,6 +31,13 @@ export interface IntentStore {
   /** Held intents whose approval window has not expired yet. */
   pending(nowMs?: number): Promise<Array<{ intent: RvnIntent; decision: Decision }>>;
   /**
+   * Held intents whose approval window HAS expired (v0.44.0): the
+   * hold-expiry sweep's input. A hold is expired when nowMs is past its
+   * decision's expiresAtMs; resolved (approved/denied) decisions never
+   * appear here.
+   */
+  expiredPending(nowMs?: number): Promise<Array<{ intent: RvnIntent; decision: Decision }>>;
+  /**
    * Most recent intents for one agent, newest first, for the anomaly
    * detector's baseline. The caller asks before storing the intent under
    * evaluation, so the current intent is not in the result.

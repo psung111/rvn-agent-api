@@ -111,6 +111,14 @@ async function runSuite(label: string, store: Store) {
   check('pending lists the held intent', ids.includes(intent.id), ids);
   check('pending excludes expired and resolved intents', !ids.includes(expired.id) && !ids.includes(resolved.id), ids);
 
+  // Expired pending (v0.44.0): the hold-expiry sweep's input — the exact
+  // complement of pending() over held intents.
+  const expiredPending = await store.intents.expiredPending();
+  const expiredIds = expiredPending.map((p) => p.intent.id);
+  check('expiredPending lists the expired hold', expiredIds.includes(expired.id), expiredIds);
+  check('expiredPending excludes unexpired and resolved intents',
+    !expiredIds.includes(intent.id) && !expiredIds.includes(resolved.id), expiredIds);
+
   // History: newest-first, filtered by agent (the anomaly baseline).
   const h1 = { ...makeIntent(`${label}-hist-1`, 'hist-agent'), requestedAtMs: 1000 };
   const h2 = { ...makeIntent(`${label}-hist-2`, 'hist-agent'), requestedAtMs: 3000 };
