@@ -66,7 +66,7 @@ import {
 } from './approvals/hold-aging.js';
 import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
 import { webhookDispatcherFromEnv, type WebhookEvent } from './webhooks/dispatcher.js';
-import { parseCallbackData, formatResolvedMessage, type CallbackAction } from './approvals/callbacks.js';
+import { parseCallbackData, formatResolvedMessage, formatHoldExpiredMessage, type CallbackAction } from './approvals/callbacks.js';
 import { TelegramApi } from './approvals/telegram-api.js';
 import { MockRvnNode } from './rvn/mock.js';
 import { RvnRpcClient } from './rvn/client.js';
@@ -821,7 +821,23 @@ async function main() {
       // Route the hold to the owner's channel (no-op when unconfigured).
       // A notification failure never fails the hold itself — it is audited.
       try {
-        await approvalNotifier.notify(intent, decision);
+        const messageRef = await approvalNotifier.notify(intent, decision);
+        if (messageRef) {
+          // Record where the hold message landed on the stored decision,
+          // so the hold-expiry sweep can edit it in place later. The
+          // decision is re-read first: an approver may have resolved the
+          // hold between the notify and this write, and a stale re-put
+          // must never resurrect a resolved decision. A failed record is
+          // logged only — the hold stands, it just has no message to edit.
+          try {
+            const current = await store.intents.getDecision(intent.id);
+            if (current && current.kind === 'REQUIRE_APPROVAL') {
+              await store.intents.putDecision(intent.id, { ...current, telegramMessage: messageRef });
+            }
+          } catch (err) {
+            app.log.warn({ intentId: intent.id, err }, 'could not record telegram hold message');
+          }
+        }
         await store.audit.append('APPROVAL_NOTIFICATION', intent.id, intent.agentId, {
           transport: approvalNotifier.name,
           notified: approvalNotifier.enabled,
@@ -1829,7 +1845,11 @@ async function main() {
    * `expired: true`) and the webhook is the existing `intent.denied`
    * event, so subscribers learn the hold ended without a new event
    * type to subscribe to — the reason code is what distinguishes an
-   * expiry from an owner deny. The sweep runs on a small interval
+   * expiry from an owner deny. Since v0.45.0 the sweep also edits the
+   * hold's Telegram message in place (when the decision recorded one
+   * at notify time), so approvers stop seeing a stale Approve/Deny
+   * prompt; a failed edit is logged and never fails the expiry — the
+   * hold is already resolved by then. The sweep runs on a small interval
    * inside the server (unref'd) and once at boot, before the aging
    * sweep, so a hold that is both expired and aging-due expires
    * instead of alerting. A sweep failure is logged, never thrown into
@@ -1853,6 +1873,17 @@ async function main() {
           });
           await store.intents.putDecision(intent.id, expired);
           await deliverWebhook('intent.denied', intent, { decision: expired });
+          if (decision.telegramMessage && telegramApi) {
+            try {
+              await telegramApi.editMessageText(
+                decision.telegramMessage.chatId,
+                decision.telegramMessage.messageId,
+                formatHoldExpiredMessage(intent, expired),
+              );
+            } catch (err) {
+              app.log.warn({ err, intentId: intent.id }, 'telegram hold-expiry edit failed');
+            }
+          }
         },
         log: (message) => app.log.warn(message),
       });

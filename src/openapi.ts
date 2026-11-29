@@ -48,7 +48,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.44.0',
+    version: '0.45.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1486,7 +1486,8 @@ export const openApiDocument = {
         type: 'object',
         description:
           'Decision counts by kind and reason code, rate-limit 429s by agent and kind, webhook ' +
-          'deliveries by endpoint, approval hold age, and the store backend. Counts cover the retained ' +
+          'deliveries by endpoint, approval hold age and expiry count (holds resolved as ' +
+          'DECISION_EXPIRED in the retained chain), and the store backend. Counts cover the retained ' +
           'audit chain only.',
         properties: {
           decisions: { type: 'object', additionalProperties: true },

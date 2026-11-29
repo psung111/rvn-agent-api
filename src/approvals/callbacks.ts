@@ -89,3 +89,29 @@ export function formatResolvedMessage(
     verdict,
   ].join('\n');
 }
+
+/**
+ * Human-readable summary of an expired hold (v0.45.0), used by the
+ * hold-expiry sweep to edit the hold message in place — same shape as
+ * the resolve message, so the chat history shows the final state and the
+ * inline keyboard is gone with the edit (no buttons survive an
+ * editMessageText without reply_markup). Contains only public intent
+ * facts — no token, no policy internals.
+ */
+export function formatHoldExpiredMessage(intent: RvnIntent, decision: Decision): string {
+  const op = intent.kind === 'issue_asset' ? 'ISSUE' : intent.kind === 'reissue_asset' ? 'REISSUE' : intent.kind === 'issue_unique' ? 'UNIQUE' : 'TRANSFER';
+  const expiredAt = new Date(decision.expiresAtMs).toISOString();
+  return [
+    `⌛ Hold expired — RVN agent intent`,
+    ``,
+    `op:        ${op}`,
+    `intent:    ${intent.id}`,
+    `agent:     ${intent.agentId}`,
+    `asset:     ${intent.assetName}`,
+    `qty:       ${intent.qtyBaseUnits} base units`,
+    `dest:      ${intent.destination}`,
+    `reasons:   ${decision.reasonCodes.join(', ')}`,
+    ``,
+    `⌛ Expired at ${expiredAt} — nothing executed (the approval window closed)`,
+  ].join('\n');
+}

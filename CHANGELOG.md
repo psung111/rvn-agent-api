@@ -1,5 +1,69 @@
 # Changelog
 
+## 2026-11-29 — v0.45.0 (Hold expiry, slice 2 — item complete)
+
+- Hold expiry, Telegram notice + metrics count: the sweep now edits the
+  hold's Telegram message in place when it expires, so approvers stop
+  seeing a stale Approve/Deny prompt. The sweep has no callback query
+  to learn the message from, so the server records where the hold
+  notification landed: `TelegramApprovalNotifier.notify` now returns
+  the sent message's `{ chatId, messageId }` (parsed leniently from the
+  sendMessage response — `result.message_id`; a stub answering
+  `result: true` or no body yields null, never a throw), and the server
+  persists it on the decision as `Decision.telegramMessage` (both
+  stores JSON-serialize decisions, so no migration was needed; the
+  write re-reads the decision first, so an approver resolving the hold
+  between the notify and the write can never be clobbered back to
+  pending). The expiry sweep edits that message with
+  `formatHoldExpiredMessage` (same shape as the resolve message —
+  "⌛ Hold expired", expired time, "nothing executed", no inline
+  keyboard) — a failed edit is logged and never fails the expiry, since
+  the hold is already resolved. `GET /v1/metrics` counts expiries under
+  `approvals.expired` (one per DECISION entry with `expired: true`;
+  they also appear as DENYs with reason code DECISION_EXPIRED, so the
+  dedicated count is the "how many holds died unapproved" read).
+- No new route or tool: the adapters keep the "cover every route"
+  invariant unchanged, and the OpenAPI Metrics description now names
+  the expiry count. `initialize` now reports server version 0.45.0
+  (`src/mcp.ts`, `package.json`, `langchain_rvn/pyproject.toml`);
+  README "Hold expiry" section gained the notice and the count.
+- New checks: `pnpm test:hold-expiry` extended (now 48 checks — the
+  expiry-message format, a stub Telegram Bot API proving the hold
+  notification sent once, the stored decision recording the message
+  ref, the sweep editing that message in place with the keyboard
+  dropped, metrics counting the expiry, an owner deny not inflating
+  it), new `parseTelegramMessageId` / notify-return checks in
+  `pnpm test:approvals`, a `telegramMessage` round-trip check in
+  `pnpm test:store` (both backends), and expiry-count units plus
+  fresh-zero checks in `pnpm test:metrics`. `pnpm demo`,
+  `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:quorum`, `pnpm test:auth`, `pnpm test:mcp-auth`,
+  `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content. No local Postgres on this VM, so the Postgres
+  live legs were skipped (as in recent sessions); the slice needs no
+  migration, and the new `telegramMessage` field rides the existing
+  JSON-serialized decision column. One harness note: `pnpm demo`
+  expects an already-running API on localhost:3001 (it is a client,
+  not a booter) — the loop was verified by booting the API first.
+- The hold-expiry item is complete; the next top item is the
+  Prometheus-format metrics export.
+
 ## 2026-11-28 — v0.44.0 (Hold expiry, slice 1 — item partial)
 
 - Hold expiry: a decision's TTL already made approving a stale hold fail

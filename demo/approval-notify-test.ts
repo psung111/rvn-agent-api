@@ -8,10 +8,14 @@
  *   - message format: carries intent id, approve endpoint, reasons, expiry
  *   - token hygiene: the bot token never appears in the message text
  *   - retry: one failed attempt is retried, then success; two failures throw
+ *   - notify return (v0.45.0): the sent message's chat id + message id,
+ *     parsed leniently from the sendMessage response (null when the
+ *     transport reports none); NoopNotifier returns null
  */
 import {
   formatApprovalMessage,
   notifierFromEnv,
+  parseTelegramMessageId,
   telegramConfigFromEnv,
   TelegramApprovalNotifier,
   NoopNotifier,
@@ -84,11 +88,12 @@ async function main() {
   const calls: Array<{ url: string; body: any }> = [];
   const okSender: TelegramSender = async (url, body) => {
     calls.push({ url, body: body as any });
-    return { ok: true, status: 200 };
+    return { ok: true, status: 200, body: { ok: true, result: { message_id: 777, chat: { id: 85247355 } } } };
   };
   const config: TelegramConfig = { botToken: TOKEN, defaultChatId: '85247355', chatIdsByAgent: {} };
-  await new TelegramApprovalNotifier(config, okSender).notify(intent, decision);
+  const ref = await new TelegramApprovalNotifier(config, okSender).notify(intent, decision);
   check('sender called once', calls.length === 1);
+  check('notify returns the sent message ref (chat + message id)', ref?.chatId === '85247355' && ref?.messageId === 777, ref);
   check('chat_id in body', calls[0]?.body.chat_id === '85247355');
   check('url hits telegram sendMessage', calls[0]?.url.startsWith('https://api.telegram.org/bot') === true
     && calls[0]?.url.endsWith('/sendMessage'));
@@ -133,6 +138,21 @@ async function main() {
     threw = e instanceof Error && e.message.includes('failed after 2 attempts');
   }
   check('throws after two failures', threw && attempts === 2);
+
+  // 6. message-id parsing (v0.45.0): lenient, never throws
+  check('parses a real sendMessage body', parseTelegramMessageId({ ok: true, result: { message_id: 42 } }) === 42);
+  check('stub result:true has no message id', parseTelegramMessageId({ ok: true, result: true }) === null);
+  check('missing result has no message id', parseTelegramMessageId({ ok: true }) === null);
+  check('non-integer message id is not one', parseTelegramMessageId({ ok: true, result: { message_id: '42' } }) === null);
+  check('null body has no message id', parseTelegramMessageId(null) === null);
+  const noIdSender: TelegramSender = async () => ({ ok: true, status: 200, body: { ok: true, result: true } });
+  const noRef = await new TelegramApprovalNotifier(config, noIdSender).notify(intent, decision);
+  check('notify returns null when the transport reports no message id', noRef === null, noRef);
+  const noBodySender: TelegramSender = async () => ({ ok: true, status: 200 });
+  const noBodyRef = await new TelegramApprovalNotifier(config, noBodySender).notify(intent, decision);
+  check('notify returns null when the transport returns no body', noBodyRef === null, noBodyRef);
+  const noopRef = await new NoopNotifier().notify(intent, decision);
+  check('NoopNotifier.notify returns null', noopRef === null, noopRef);
 
   if (failures) {
     console.error(`${failures} check(s) failed`);

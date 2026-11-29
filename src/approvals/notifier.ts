@@ -24,8 +24,15 @@ export interface ApprovalNotifier {
   name: string;
   /** False when the transport has no credentials configured. */
   enabled: boolean;
-  /** Notify the owner that `intent` is held for approval. */
-  notify(intent: RvnIntent, decision: Decision): Promise<void>;
+  /**
+   * Notify the owner that `intent` is held for approval. Returns the
+   * message the notification landed as (v0.45.0), so the server can
+   * record it on the decision and edit it in place when the hold later
+   * resolves or expires — or null when nothing was sent (noop
+   * transport) or the transport could not report a message id. A null
+   * return is not an error: the hold still waits for HTTP approval.
+   */
+  notify(intent: RvnIntent, decision: Decision): Promise<TelegramMessageRef | null>;
   /**
    * Re-notify the owner that `intent` is still held (v0.34.0): the
    * hold-aging reminder, sent once per hold after it has sat
@@ -33,6 +40,14 @@ export interface ApprovalNotifier {
    * original hold message, so the approver can act from the reminder.
    */
   notifyAging(intent: RvnIntent, decision: Decision, ageMs: number): Promise<void>;
+}
+
+/** Where a hold notification landed, so the message can be edited later. */
+export interface TelegramMessageRef {
+  /** Chat id the message was sent to (string, as Telegram reports it). */
+  chatId: string;
+  /** Telegram message id of the hold notification. */
+  messageId: number;
 }
 
 export interface TelegramConfig {
@@ -148,8 +163,15 @@ const MAX_MESSAGE_LEN = 4096;
 /**
  * Low-level sender, injectable so tests can assert on the outgoing payload
  * without touching Telegram. `sender(url, body)` behaves like a fetch POST.
+ * The parsed JSON response body rides along when the call succeeded (the
+ * Telegram Bot API answers sendMessage with `{ ok, result: { message_id,
+ * ... } }`); a non-JSON success leaves `body` undefined — never a throw.
  */
-export type TelegramSender = (url: string, body: unknown) => Promise<{ ok: boolean; status: number }>;
+export type TelegramSender = (url: string, body: unknown) => Promise<{
+  ok: boolean;
+  status: number;
+  body?: unknown;
+}>;
 
 export const defaultSender: TelegramSender = async (url, body) => {
   const res = await fetch(url, {
@@ -157,8 +179,30 @@ export const defaultSender: TelegramSender = async (url, body) => {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
-  return { ok: res.ok, status: res.status };
+  if (!res.ok) return { ok: false, status: res.status };
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch {
+    parsed = undefined;
+  }
+  return { ok: true, status: res.status, body: parsed };
 };
+
+/**
+ * Lenient extraction of the sent message id from a sendMessage response
+ * body: `{ ok: true, result: { message_id: 123 } }`. Anything else — a
+ * stub answering `result: true`, a missing result, a non-integer id —
+ * yields null, so the caller treats the notification as uneditable
+ * instead of crashing.
+ */
+export function parseTelegramMessageId(body: unknown): number | null {
+  if (!body || typeof body !== 'object') return null;
+  const result = (body as { result?: unknown }).result;
+  if (!result || typeof result !== 'object') return null;
+  const messageId = (result as { message_id?: unknown }).message_id;
+  return typeof messageId === 'number' && Number.isInteger(messageId) ? messageId : null;
+}
 
 export class TelegramApprovalNotifier implements ApprovalNotifier {
   readonly name = 'telegram';
@@ -177,23 +221,34 @@ export class TelegramApprovalNotifier implements ApprovalNotifier {
     this.url = `${telegramApiBase(env)}/bot${config.botToken}/sendMessage`;
   }
 
-  async notify(intent: RvnIntent, decision: Decision): Promise<void> {
+  /**
+   * One send with one retry after a brief backoff; two attempts total,
+   * then throw. Returns the successful response (with its parsed body)
+   * so the caller can read the sent message id.
+   */
+  private async send(body: unknown): Promise<{ ok: boolean; status: number; body?: unknown }> {
+    for (let attempt = 1; ; attempt++) {
+      const res = await this.sender(this.url, body);
+      if (res.ok) return res;
+      if (attempt >= 2) {
+        throw new Error(`telegram sendMessage failed after ${attempt} attempts (status ${res.status})`);
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  async notify(intent: RvnIntent, decision: Decision): Promise<TelegramMessageRef | null> {
+    const chatId = chatIdFor(this.config, intent.agentId);
     const text = formatApprovalMessage(intent, decision).slice(0, MAX_MESSAGE_LEN);
     const body = {
-      chat_id: chatIdFor(this.config, intent.agentId),
+      chat_id: chatId,
       text,
       disable_notification: false,
       reply_markup: buildInlineKeyboard(intent.id),
     };
-    // One retry after a brief backoff; two attempts total, then throw.
-    for (let attempt = 1; ; attempt++) {
-      const { ok, status } = await this.sender(this.url, body);
-      if (ok) return;
-      if (attempt >= 2) {
-        throw new Error(`telegram sendMessage failed after ${attempt} attempts (status ${status})`);
-      }
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    const res = await this.send(body);
+    const messageId = parseTelegramMessageId(res.body);
+    return messageId === null ? null : { chatId, messageId };
   }
 
   async notifyAging(intent: RvnIntent, decision: Decision, ageMs: number): Promise<void> {
@@ -206,22 +261,16 @@ export class TelegramApprovalNotifier implements ApprovalNotifier {
       disable_notification: false,
       reply_markup: buildInlineKeyboard(intent.id),
     };
-    for (let attempt = 1; ; attempt++) {
-      const { ok, status } = await this.sender(this.url, body);
-      if (ok) return;
-      if (attempt >= 2) {
-        throw new Error(`telegram sendMessage failed after ${attempt} attempts (status ${status})`);
-      }
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    await this.send(body);
   }
 }
 
 export class NoopNotifier implements ApprovalNotifier {
   readonly name = 'noop';
   readonly enabled = false;
-  async notify(_intent: RvnIntent, _decision: Decision): Promise<void> {
+  async notify(_intent: RvnIntent, _decision: Decision): Promise<TelegramMessageRef | null> {
     // Intentionally silent: nothing configured, the intent waits for HTTP approval.
+    return null;
   }
   async notifyAging(_intent: RvnIntent, _decision: Decision, _ageMs: number): Promise<void> {
     // Intentionally silent: nothing configured, no reminder to send.

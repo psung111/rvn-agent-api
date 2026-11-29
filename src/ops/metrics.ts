@@ -23,6 +23,13 @@
  *   - Webhook entries written before v0.26.0 carry no `endpoint` in their
  *     detail (the per-endpoint audit arrived with this version); those
  *     deliveries are counted under the `unknown` endpoint key.
+ *   - Hold expiries (v0.45.0) are counted under `approvals.expired`: one
+ *     per DECISION entry carrying `expired: true` in its detail — the
+ *     same entry the expiry sweep writes, so the count and the DECISION
+ *     entry are never out of step. Expiries are also DENYs with reason
+ *     code DECISION_EXPIRED, so they appear in `decisions.byReasonCode`
+ *     too; the dedicated count exists so an operator can read "how many
+ *     holds died unapproved" without scraping reason codes.
  *
  * The payload carries no policy internals and no secrets: agent ids,
  * intent kinds, reason codes, webhook endpoint URLs, and counts only.
@@ -70,6 +77,8 @@ export interface OpsMetrics {
     oldestPendingAgeMs: number | null;
     oldestPendingIntentId: string | null;
     oldestPendingAgentId: string | null;
+    /** Holds resolved as expired (DECISION_EXPIRED) in the retained chain. */
+    expired: number;
   };
 }
 
@@ -103,6 +112,7 @@ export function computeMetrics(
   const webhooksByEndpoint: Record<string, { delivered: number; failed: number }> = {};
   let decisionsTotal = 0;
   let rateLimitTotal = 0;
+  let expiredTotal = 0;
 
   for (const entry of entries) {
     if (entry.kind === 'DECISION') {
@@ -110,6 +120,7 @@ export function computeMetrics(
       if (typeof kind !== 'string' || !(DECISION_KINDS as string[]).includes(kind)) continue;
       decisionsTotal++;
       byKind[kind as DecisionKind]++;
+      if (entry.detail.expired === true) expiredTotal++;
       const reasonCodes = Array.isArray(entry.detail.reasonCodes) ? entry.detail.reasonCodes : [];
       for (const code of reasonCodes) {
         if (typeof code !== 'string') continue;
@@ -150,6 +161,7 @@ export function computeMetrics(
       oldestPendingAgeMs: oldest ? Math.max(0, nowMs - oldest.intent.requestedAtMs) : null,
       oldestPendingIntentId: oldest ? oldest.intent.id : null,
       oldestPendingAgentId: oldest ? oldest.intent.agentId : null,
+      expired: expiredTotal,
     },
   };
 }

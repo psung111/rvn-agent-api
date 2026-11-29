@@ -97,6 +97,16 @@ async function runSuite(label: string, store: Store) {
   await store.intents.putDecision(intent.id, decision);
   check('intent put/get', (await store.intents.getIntent(intent.id))?.assetName === 'STORECOIN');
   check('decision put/get', (await store.intents.getDecision(intent.id))?.kind === 'REQUIRE_APPROVAL');
+  // Telegram hold message (v0.45.0): the ref recorded at notify time
+  // round-trips with the decision on both backends (no migration — the
+  // decision is JSON-serialized), so the expiry sweep can find it.
+  await store.intents.putDecision(intent.id, {
+    ...decision,
+    telegramMessage: { chatId: '111', messageId: 777 },
+  });
+  const reloaded = await store.intents.getDecision(intent.id);
+  check('decision keeps its telegramMessage ref across the store',
+    reloaded?.telegramMessage?.chatId === '111' && reloaded?.telegramMessage?.messageId === 777, reloaded);
   check('unknown intent is undefined', (await store.intents.getIntent('missing')) === undefined);
 
   // Pending: held intent listed, expired one filtered, resolved one filtered.

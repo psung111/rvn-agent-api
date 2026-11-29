@@ -112,6 +112,7 @@ async function main(): Promise<void> {
     Object.keys(empty.webhooks.byEndpoint).length === 0 &&
     empty.approvals.pending === 0 && empty.approvals.oldestPendingAgeMs === null &&
     empty.approvals.oldestPendingIntentId === null &&
+    empty.approvals.expired === 0 &&
     empty.audit.entries === 0 && empty.audit.chainValid === true &&
     empty.store === 'memory' && empty.uptimeSeconds === 42, empty);
 
@@ -129,6 +130,11 @@ async function main(): Promise<void> {
       entry(9, 'DECISION', 'agent-a', { kind: 42 as unknown as string, reasonCodes: 'nope' }),
       entry(10, 'DECISION', 'agent-a', { kind: 'ALLOW', op: 'issue_asset' }),
       entry(11, 'APPROVAL', 'agent-a', { approver: 'human' }),
+      // Hold expiry (v0.45.0): one real expiry (expired: true) and one
+      // DENY that merely carries a non-boolean expired flag — only the
+      // first counts.
+      entry(12, 'DECISION', 'agent-a', { kind: 'DENY', op: 'transfer_asset', reasonCodes: ['DECISION_EXPIRED'], expired: true }),
+      entry(13, 'DECISION', 'agent-a', { kind: 'DENY', op: 'transfer_asset', reasonCodes: ['NOT_EXPIRED'], expired: 'yes' }),
     ],
     [
       { intent: { id: 'hold-old', agentId: 'agent-a', kind: 'transfer_asset', assetName: 'X', qtyBaseUnits: '1', destination: 'd', requestedAtMs: 1_999_000 } as never, decision: { intentId: 'hold-old', agentId: 'agent-a', kind: 'REQUIRE_APPROVAL', reasonCodes: [], decidedAtMs: 1_999_000, expiresAtMs: 2_999_000 } as never },
@@ -138,14 +144,18 @@ async function main(): Promise<void> {
     { storeKind: 'postgres', chainValid: false, uptimeSeconds: 7.9 },
   );
   check('decision counts by kind (POLICY_REPLACED and non-string kind excluded)',
-    mixed.decisions.total === 5 && mixed.decisions.byKind.ALLOW === 2 &&
-    mixed.decisions.byKind.DENY === 2 && mixed.decisions.byKind.REQUIRE_APPROVAL === 1, mixed.decisions);
+    mixed.decisions.total === 7 && mixed.decisions.byKind.ALLOW === 2 &&
+    mixed.decisions.byKind.DENY === 4 && mixed.decisions.byKind.REQUIRE_APPROVAL === 1, mixed.decisions);
   check('reason codes counted per entry, malformed reasonCodes ignored',
     mixed.decisions.byReasonCode.OK1 === 1 && mixed.decisions.byReasonCode.OK2 === 1 &&
     mixed.decisions.byReasonCode.ISSUE_CAP_EXCEEDED === 1 &&
     mixed.decisions.byReasonCode.RATE_LIMIT_EXCEEDED === 1 &&
     mixed.decisions.byReasonCode.DESTINATION_NOT_ALLOWLISTED === 1 &&
-    Object.keys(mixed.decisions.byReasonCode).length === 5, mixed.decisions.byReasonCode);
+    mixed.decisions.byReasonCode.DECISION_EXPIRED === 1 &&
+    mixed.decisions.byReasonCode.NOT_EXPIRED === 1 &&
+    Object.keys(mixed.decisions.byReasonCode).length === 7, mixed.decisions.byReasonCode);
+  check('expired holds counted only from DECISION entries with expired: true',
+    mixed.approvals.expired === 1, mixed.approvals);
   check('rate-limit 429s by agent and kind',
     mixed.rateLimit429s.total === 1 && mixed.rateLimit429s.byAgent['agent-b'] === 1 &&
     mixed.rateLimit429s.byKind.transfer_asset === 1, mixed.rateLimit429s);
@@ -160,7 +170,7 @@ async function main(): Promise<void> {
     mixed.approvals.oldestPendingAgentId === 'agent-a', mixed.approvals);
   check('store kind, chain validity, and floored uptime pass through',
     mixed.store === 'postgres' && mixed.audit.chainValid === false &&
-    mixed.audit.entries === 12 && mixed.uptimeSeconds === 7, mixed);
+    mixed.audit.entries === 14 && mixed.uptimeSeconds === 7, mixed);
 
   // ---- 1. booted API: decisions, holds, 429s ----
   const api = await bootApi(API1_PORT);
@@ -172,6 +182,7 @@ async function main(): Promise<void> {
       fresh.json?.rateLimit429s?.total === 0 &&
       Object.keys(fresh.json?.webhooks?.byEndpoint ?? {}).length === 0 &&
       fresh.json?.approvals?.pending === 0 &&
+      fresh.json?.approvals?.expired === 0 &&
       fresh.json?.approvals?.oldestPendingAgeMs === null &&
       fresh.json?.store === 'memory' && fresh.json?.audit?.entries === 0 &&
       fresh.json?.audit?.chainValid === true, fresh.json);

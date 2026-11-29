@@ -346,6 +346,11 @@ announced with the existing `intent.denied` webhook event, so subscribers
 learn the hold ended (the reason code is what distinguishes an expiry
 from an owner deny). The sweep runs before the aging sweep at boot, so a
 hold that is both expired and aging-due expires instead of alerting.
+When the hold notification went out over Telegram, the sweep also edits
+that hold message in place with an expiry notice (the message id is
+recorded on the decision at notify time), so approvers stop seeing a
+stale Approve/Deny prompt; a failed edit never fails the expiry.
+`GET /v1/metrics` counts expiries under `approvals.expired`.
 `/v1/health` reports `holdExpiry` (the sweep interval). Verify with
 `pnpm test:hold-expiry`.
 

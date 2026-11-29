@@ -1,5 +1,6 @@
 /**
- * hold-expiry-test: checks for the Hold expiry item (v0.44.0, slice 1).
+ * hold-expiry-test: checks for the Hold expiry item (v0.44.0, slice 1;
+ * v0.45.0, slice 2).
  *
  *  pnpm test:hold-expiry
  *
@@ -10,12 +11,16 @@
  * then drives a hold past its 2s decision TTL and asserts it leaves the
  * pending list as a DENY with DECISION_EXPIRED, audited as a DECISION
  * with expired: true, announced with an intent.denied webhook — while a
- * second hold on a restored 60s TTL stays pending. Nothing touches the
- * network beyond localhost.
+ * second hold on a restored 60s TTL stays pending. Slice 2 adds a stub
+ * Telegram Bot API: the hold notification's message id is recorded on
+ * the decision, the sweep edits that message in place with the expiry
+ * notice, and GET /v1/metrics counts the expiry under
+ * approvals.expired. Nothing touches the network beyond localhost.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
+import { formatHoldExpiredMessage } from '../src/approvals/callbacks.js';
 import {
   checkHoldExpiry,
   DEFAULT_HOLD_EXPIRY,
@@ -30,6 +35,7 @@ const tsx = join(repo, 'node_modules', '.bin', 'tsx');
 
 const API_PORT = 3143;
 const WEBHOOK_PORT = 3144;
+const TELEGRAM_STUB_PORT = 3145;
 const API = `http://127.0.0.1:${API_PORT}`;
 
 let failures = 0;
@@ -139,11 +145,29 @@ async function unitChecks(): Promise<void> {
     const result = await checkHoldExpiry(deps, 5000);
     check('empty pending list is a quiet no-op', result.checked === 0 && result.expired.length === 0, result);
   }
+
+  // ---- expiry message format (v0.45.0) ----
+  const expiredDecision = baseDecision({ kind: 'DENY', reasonCodes: ['DECISION_EXPIRED', 'UNKNOWN_DESTINATION'] });
+  const expiredText = formatHoldExpiredMessage(baseIntent, expiredDecision);
+  check('expiry message names the hold as expired', expiredText.includes('Hold expired'));
+  check('expiry message carries the intent id', expiredText.includes('intent-hold-expiry-1'));
+  check('expiry message carries the expired time', expiredText.includes('Expired at'));
+  check('expiry message says nothing executed', expiredText.includes('nothing executed'));
+  check('expiry message carries the reason codes', expiredText.includes('DECISION_EXPIRED'));
+  check('expiry message fits Telegram cap', expiredText.length <= 4096);
+  check('expiry message has no Approve/Deny prompt', !expiredText.includes('/approve'));
 }
 
-// ---- integration: booted API + stub webhook receiver ----
+// ---- integration: booted API + stub webhook receiver + stub Telegram ----
 const webhookCalls: Array<{ body: any }> = [];
 let webhookStub: Server | null = null;
+
+// Local stub for the Telegram Bot API: sendMessage answers with a
+// message id (the one the server records on the decision), editMessageText
+// answers true. Every call is recorded so the test can assert the sweep
+// edited the hold message in place.
+const telegramCalls: Array<{ method: string; body: any }> = [];
+let telegramStub: Server | null = null;
 
 async function startStubs(): Promise<void> {
   webhookStub = createServer((req, res) => {
@@ -162,6 +186,30 @@ async function startStubs(): Promise<void> {
     });
   });
   await new Promise<void>((resolve) => webhookStub!.listen(WEBHOOK_PORT, '127.0.0.1', resolve));
+  telegramStub = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => (raw += chunk));
+    req.on('end', () => {
+      const url = req.url ?? '';
+      const m = /^\/bot[^/]+\/(\w+)$/.exec(url);
+      let body: unknown = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = { parseError: raw.slice(0, 100) };
+      }
+      telegramCalls.push({ method: m?.[1] ?? url, body });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify(
+          m?.[1] === 'sendMessage'
+            ? { ok: true, result: { message_id: 777, chat: { id: 111 } } }
+            : { ok: true, result: true },
+        ),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => telegramStub!.listen(TELEGRAM_STUB_PORT, '127.0.0.1', resolve));
 }
 
 let api: ChildProcess | null = null;
@@ -174,6 +222,9 @@ async function bootApi(): Promise<void> {
       MOCK_RVN: 'true',
       RVN_HOLD_EXPIRY_CHECK_MS: '1000',
       RVN_WEBHOOK_URL: `http://127.0.0.1:${WEBHOOK_PORT}/hook`,
+      TELEGRAM_APPROVAL_BOT_TOKEN: 'test-token',
+      TELEGRAM_APPROVAL_CHAT_ID: '111',
+      TELEGRAM_API_BASE_URL: `http://127.0.0.1:${TELEGRAM_STUB_PORT}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -253,6 +304,20 @@ async function waitForExpiryAudit(intentId: string, timeoutMs = 9000): Promise<a
   return undefined;
 }
 
+// The sweep edits the hold message after it resolves the hold — poll for
+// the edit instead of assuming it landed with the webhook.
+async function waitForTelegramEdit(intentId: string, timeoutMs = 9000): Promise<any | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const edit = telegramCalls.find(
+      (c) => c.method === 'editMessageText' && typeof c.body?.text === 'string' && c.body.text.includes(intentId),
+    );
+    if (edit) return edit;
+    await sleep(250);
+  }
+  return undefined;
+}
+
 async function integrationChecks(): Promise<void> {
   await startStubs();
   try {
@@ -260,6 +325,8 @@ async function integrationChecks(): Promise<void> {
 
     const health = await get('/v1/health');
     check('health reports holdExpiry config', health.json?.holdExpiry?.checkIntervalMs === 1000, health.json?.holdExpiry);
+    const freshMetrics = await get('/v1/metrics');
+    check('fresh metrics: no expired holds', freshMetrics.json?.approvals?.expired === 0, freshMetrics.json?.approvals);
 
     // Issue the asset first so the held transfer could execute on
     // approval (the mock node refuses transfers of unknown assets).
@@ -289,9 +356,38 @@ async function integrationChecks(): Promise<void> {
       held.json?.decision?.kind === 'REQUIRE_APPROVAL', held.json);
     const holdId = held.json?.intent?.id as string;
 
+    // The hold notification went to the stub Telegram API and the server
+    // recorded where it landed on the stored decision.
+    const sends = telegramCalls.filter((c) => c.method === 'sendMessage');
+    check('hold notification sent to Telegram once', sends.length === 1 &&
+      sends[0]?.body?.chat_id === '111' &&
+      typeof sends[0]?.body?.text === 'string' &&
+      sends[0].body.text.includes(holdId), sends);
+    const pendingHold = await get('/v1/intents/pending');
+    const pendingDecision = (pendingHold.json?.pending as any[] | undefined)?.find(
+      (p) => p.intent?.id === holdId,
+    )?.decision;
+    check('stored decision records the Telegram hold message',
+      pendingDecision?.telegramMessage?.chatId === '111' &&
+      pendingDecision?.telegramMessage?.messageId === 777, pendingDecision);
+
     check('expired hold leaves the pending list', await waitForExpiry(holdId), holdId);
     const pending = await get('/v1/intents/pending');
     check('no other pending holds', (pending.json?.pending as any[] | undefined)?.length === 0, pending.json);
+
+    const expiryEdit = await waitForTelegramEdit(holdId);
+    check('sweep edits the hold message in place on expiry',
+      expiryEdit?.body?.chat_id === '111' && expiryEdit?.body?.message_id === 777 &&
+      typeof expiryEdit?.body?.text === 'string' &&
+      expiryEdit.body.text.includes('Hold expired') &&
+      expiryEdit.body.text.includes(holdId) &&
+      expiryEdit.body.text.includes('nothing executed'), expiryEdit?.body);
+    check('expiry edit drops the inline keyboard (no reply_markup)',
+      expiryEdit?.body?.reply_markup === undefined, expiryEdit?.body);
+    const metricsAfterExpiry = await get('/v1/metrics');
+    check('metrics counts the expiry under approvals.expired',
+      metricsAfterExpiry.json?.approvals?.expired === 1 &&
+      metricsAfterExpiry.json?.decisions?.byReasonCode?.DECISION_EXPIRED === 1, metricsAfterExpiry.json?.approvals);
 
     const expiryEntry = await waitForExpiryAudit(holdId);
     check('expiry audited as DECISION with DECISION_EXPIRED + expired: true',
@@ -332,9 +428,13 @@ async function integrationChecks(): Promise<void> {
       deniedEvents(hold2Id).length === 0, deniedEvents(hold2Id).length);
     const denied2 = await post(`/v1/intents/${hold2Id}/deny`, { approver: 'bob' });
     check('second hold denied to clean up', denied2.status === 200 && denied2.json?.denied === true, denied2.json);
+    const metricsFinal = await get('/v1/metrics');
+    check('an owner deny does not inflate the expiry count',
+      metricsFinal.json?.approvals?.expired === 1, metricsFinal.json?.approvals);
   } finally {
     api?.kill();
     await new Promise<void>((resolve) => webhookStub!.close(() => resolve()));
+    await new Promise<void>((resolve) => telegramStub!.close(() => resolve()));
   }
 }
 

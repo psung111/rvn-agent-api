@@ -1218,7 +1218,7 @@ and logs the result in CHANGELOG.md.
     complete; the next top item is the first of the five newly appended
     backlog items below.
 
-- [ ] **Hold expiry — auto-deny stale holds** — a decision's TTL
+- [x] **Hold expiry — auto-deny stale holds** — a decision's TTL
   (`decisionTtlSeconds`, 60s on the default policy) already makes
   approving a stale hold fail with 410, but nothing ever closes the
   hold: it sits in the pending list forever, approvers keep seeing an
@@ -1271,6 +1271,40 @@ and logs the result in CHANGELOG.md.
   - Remainder: a Telegram expiry notice on the hold message (edited
     in place, like the resolve path), and an expiry count in
     `GET /v1/metrics`.
+  - [x] 2026-11-29 — v0.45.0 Telegram expiry notice + metrics count
+    (slice 2, item complete): the sweep now edits the hold's Telegram
+    message in place when it expires, so approvers stop seeing a stale
+    Approve/Deny prompt. The sweep has no callback query to learn the
+    message from, so the server records where the hold notification
+    landed: `TelegramApprovalNotifier.notify` now returns the sent
+    message's `{ chatId, messageId }` (parsed leniently from the
+    sendMessage response — `result.message_id`; a stub answering
+    `result: true` or no body yields null, never a throw), and the
+    server persists it on the decision as `Decision.telegramMessage`
+    (both stores JSON-serialize decisions, so no migration was needed;
+    the write re-reads the decision first, so an approver resolving
+    the hold between the notify and the write can never be clobbered
+    back to pending). The expiry sweep edits that message with
+    `formatHoldExpiredMessage` (same shape as the resolve message,
+    "⌛ Hold expired", expired time, "nothing executed", no inline
+    keyboard) — a failed edit is logged and never fails the expiry,
+    since the hold is already resolved. `GET /v1/metrics` counts
+    expiries under `approvals.expired` (one per DECISION entry with
+    `expired: true`; they also appear as DENYs with reason code
+    DECISION_EXPIRED). No new route or tool: the adapters keep the
+    "cover every route" invariant unchanged. Verified by extending
+    `pnpm test:hold-expiry` (now 48 checks: the expiry-message format,
+    a stub Telegram Bot API — the hold notification sent once, the
+    stored decision records the message ref, the sweep edits that
+    message in place with the keyboard dropped, metrics counts the
+    expiry, an owner deny does not inflate it), new
+    `parseTelegramMessageId` / notify-return checks in
+    `pnpm test:approvals`, a `telegramMessage` round-trip check in
+    `pnpm test:store` (both backends), and expiry-count units plus
+    fresh-zero checks in `pnpm test:metrics`; `pnpm demo`,
+    `pnpm mcp-smoke`, and every `test:*` suite still green. The
+    hold-expiry item is complete; the next top item is the
+    Prometheus-format metrics export.
 - [ ] **Prometheus-format metrics export** — `GET /v1/metrics` is JSON,
   so an operator running Prometheus/Grafana has to scrape it through
   a shim. Add `GET /v1/metrics/prometheus` serving the same counts in

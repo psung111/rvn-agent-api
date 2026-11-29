@@ -160,6 +160,19 @@ export interface Decision {
    * hold replaces the decision, so the flag clears with the hold.
    */
   holdAlertedAtMs?: number;
+  /**
+   * Telegram hold message (v0.45.0): where the hold notification landed
+   * (chat id + message id, as reported by the Bot API's sendMessage
+   * response), recorded by the server at notify time. The hold-expiry
+   * sweep edits that message in place when the hold expires, so the
+   * chat history shows the outcome instead of a stale Approve/Deny
+   * prompt. Absent when Telegram is unconfigured or the send did not
+   * report a message id — the hold then simply has no message to edit.
+   * Persisted with the decision (both stores JSON-serialize it), so no
+   * migration was needed; approving or denying the hold replaces the
+   * decision, so the ref clears with the hold.
+   */
+  telegramMessage?: { chatId: string; messageId: number };
 }
 
 /** Minimal rolling-window ledger. Async so a Postgres implementation can serve it. */
