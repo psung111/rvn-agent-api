@@ -124,7 +124,7 @@ async function main(): Promise<void> {
   // 2. tools/list
   const list = await send('tools/list');
   const names: string[] = (list.result?.tools ?? []).map((t: any) => t.name);
-  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address']) {
+  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus']) {
     check(`tools/list includes ${want}`, names.includes(want), names);
   }
 
@@ -480,9 +480,10 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.45.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.46.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
+    '/v1/metrics/prometheus' in spec.body.paths &&
     Array.isArray(spec.body.components?.schemas?.Decision?.properties?.reasonCodes?.items?.enum) &&
     spec.body.components.schemas.Decision.properties.reasonCodes.items.enum.includes('RATE_LIMIT_EXCEEDED'), spec.body);
 
@@ -491,7 +492,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.45.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.46.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -579,6 +580,18 @@ async function main(): Promise<void> {
   check('get_wallet_balances via MCP with no agentId reads the wallet-wide total',
     wideBalances.ok && typeof wideBalances.body.rvnBaseUnits === 'string' &&
     BigInt(wideBalances.body.rvnBaseUnits) > BigInt(wBalances.body.rvnBaseUnits), wideBalances.body);
+
+  // 29. get_metrics_prometheus via MCP (v0.46.0) — the same counts as
+  // get_metrics, rendered as Prometheus exposition text: the session
+  // above submitted ALLOWs, DENYs and holds, so the series are non-zero;
+  // the tool takes no arguments and the read writes nothing.
+  const prom = await toolCall('get_metrics_prometheus', {});
+  check('get_metrics_prometheus via MCP returns exposition text with decision series',
+    prom.ok && prom.body.httpStatus === 200 && typeof prom.body.text === 'string' &&
+    prom.body.text.includes('# TYPE rvn_agent_api_decisions gauge') &&
+    prom.body.text.includes('rvn_agent_api_decisions{kind="ALLOW"}') &&
+    prom.body.text.includes('rvn_agent_api_audit_chain_valid 1') &&
+    prom.body.text.includes('rvn_agent_api_info{store="memory"} 1'), prom.body.text?.slice(0, 300));
 
   child.kill();
   shuttingDown = true;

@@ -1305,12 +1305,53 @@ and logs the result in CHANGELOG.md.
     `pnpm mcp-smoke`, and every `test:*` suite still green. The
     hold-expiry item is complete; the next top item is the
     Prometheus-format metrics export.
-- [ ] **Prometheus-format metrics export** — `GET /v1/metrics` is JSON,
+- [x] **Prometheus-format metrics export** — `GET /v1/metrics` is JSON,
   so an operator running Prometheus/Grafana has to scrape it through
   a shim. Add `GET /v1/metrics/prometheus` serving the same counts in
   the Prometheus exposition format (`text/plain`), read-only and
   unauthenticated like `/v1/metrics`, plus a `get_metrics_prometheus`
   MCP tool and LangChain client method + tool.
+  - [x] 2026-11-30 — v0.46.0 Prometheus-format metrics export (item
+    complete): new `src/ops/prometheus.ts` — pure
+    `renderPrometheusMetrics()` turning the same `OpsMetrics` snapshot
+    behind `GET /v1/metrics` into exposition text (`text/plain;
+    version=0.0.4`). Every series is a gauge under the
+    `rvn_agent_api_` prefix (the counts describe the retained audit
+    chain, which archiving can shrink, so they are not counters);
+    totals are the sums of the per-kind / per-agent / per-endpoint
+    series, so nothing is lost. Label values are escaped per the format
+    (`\`, `"`, newline); output is deterministic (sorted label values,
+    all three decision kinds always emitted even at zero, HELP/TYPE
+    lines even for empty families); the oldest-pending-hold age is
+    omitted when no hold is pending, and non-finite numbers degrade to
+    0 so a strange snapshot can never break a scrape. No timestamps —
+    the scrape time is the sample time. New
+    `GET /v1/metrics/prometheus` (same auth treatment and read purity
+    as `/v1/metrics` — a key with read scope when auth is on; the two
+    routes share a `loadOpsMetrics()` helper). New
+    `get_metrics_prometheus` MCP tool (via the existing `apiText`
+    path) and LangChain client method + tool (28 tools now), keeping
+    the "adapters cover every route" invariant; the OpenAPI spec
+    gained the route (the drift test covers it). `initialize` now
+    reports server version 0.46.0 (`src/mcp.ts`, `package.json`,
+    `langchain_rvn/pyproject.toml`); README route table gained the row
+    and a new "Prometheus metrics" section. Verified with new
+    `pnpm test:prometheus` (`demo/prometheus-test.ts`, 29 checks:
+    label-escaping and render units incl. sorted/escaped output and
+    the non-finite fallback, a booted-API integration — fresh zeros,
+    ALLOW/DENY/hold series, pending cleared on approve, read purity,
+    JSON/Prometheus agreement on the decision total, chain valid —
+    and an auth-on leg proving keyless 401 / read-only 200 /
+    write-only 403 / operator 200), a new MCP smoke section (29), and
+    `pnpm test:langchain` (28 tools, client + tool prometheus shape);
+    demo, mcp-smoke, approvals, telegram-callback, simulate, reissue,
+    subasset, unique, presets, anomaly, store, archive, migrations,
+    partition, webhooks, ratelimit, metrics, quorum, auth, mcp-auth,
+    openapi, docs, hold-aging, policy-history, funding, funding-gate,
+    miner-fee, wallet, guardrail, wallets, per-address-assets,
+    agent-wallets, hold-expiry, registry, langchain suites still green.
+    The Prometheus-format metrics export item is complete; the next top
+    item is restricted-asset freeze/unfreeze.
 - [ ] **Restricted assets: freeze/unfreeze** — ravend's restricted-asset
   verbs (`freeze` / `unfreeze` an address, qualifier and tag checks)
   are not exposed anywhere in the API, so an agent managing a

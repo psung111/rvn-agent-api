@@ -325,6 +325,19 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def get_metrics_prometheus() -> str:
+        """Read ops metrics in Prometheus exposition format: the same
+        counts as get_metrics — decisions by kind and reason code,
+        rate-limit 429s by agent and kind, webhook deliveries by endpoint,
+        approval hold age, and the store backend — rendered as text/plain
+        for a Prometheus / Grafana scrape job. Returns the raw exposition
+        text. Read-only."""
+        try:
+            return client.get_metrics_prometheus()
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def get_wallet_balances(agent_id: str = "") -> str:
         """Read the wallet's balances: the RVN balance plus every asset
         balance the wallet holds (nonzero only), so an agent can see what
@@ -432,6 +445,7 @@ def build_tools(client: RvnApiClient) -> list:
         get_ratelimit,
         get_anomaly_stats,
         get_metrics,
+        get_metrics_prometheus,
         get_wallet_balances,
         get_wallet_address,
         get_openapi,

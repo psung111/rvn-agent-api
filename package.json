@@ -36,6 +36,7 @@
     "test:webhooks": "tsx demo/webhook-test.ts",
     "test:ratelimit": "tsx demo/ratelimit-test.ts",
     "test:metrics": "tsx demo/metrics-test.ts",
+    "test:prometheus": "tsx demo/prometheus-test.ts",
     "test:quorum": "tsx demo/quorum-test.ts",
     "test:auth": "tsx demo/auth-test.ts",
     "test:mcp-auth": "tsx demo/mcp-auth-test.ts",
@@ -52,7 +53,10 @@
     "test:wallets": "tsx demo/per-agent-wallet-test.ts",
     "test:per-address-assets": "tsx demo/per-address-asset-test.ts",
     "test:agent-wallets": "tsx demo/per-agent-ravend-wallet-test.ts",
-    "test:hold-expiry": "tsx demo/hold-expiry-test.ts"
+    "test:hold-expiry": "tsx demo/hold-expiry-test.ts",
+    "test:registry": "tsx demo/registry-indexer-test.ts",
+    "registry:seed": "tsx src/registry/seed-cli.ts",
+    "registry:index": "tsx src/registry/index-cli.ts"
   },
-  "version": "0.45.0"
+  "version": "0.46.0"
 }

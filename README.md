@@ -77,6 +77,7 @@ verifies clean.
 | GET | `/v1/ratelimit/:agentId` | rate-limit stats for an agent (read-only) |
 | GET | `/v1/anomaly/:agentId?windowHours=` | anomaly stats for an agent: holds raised by signal, holds still pending, thresholds in force (read-only) |
 | GET | `/v1/metrics` | ops metrics: decision counts by kind and reason code, rate-limit 429s by agent and kind, webhook deliveries by endpoint, approval hold age, store backend (read-only) |
+| GET | `/v1/metrics/prometheus` | the same ops metrics in Prometheus exposition format (`text/plain`), for a Prometheus/Grafana scrape job (read-only) |
 | POST | `/v1/admin/api-keys` | issue an API key for an agent (operator key only; the raw key is returned once; optional `scopes: ["read"]` for a read-only key) |
 | GET | `/v1/admin/api-keys` | list issued keys (operator key only; prefixes and timestamps, never hashes) |
 | POST | `/v1/admin/api-keys/:id/revoke` | revoke a key immediately (operator key only) |
@@ -102,6 +103,20 @@ asserts the docs page lists every spec operation. The MCP server
 (`get_openapi` and `get_docs` tools) and the LangChain client
 (`get_openapi()` and `get_docs()`) expose the
 same document, so agents can fetch the contract through either adapter.
+
+## Prometheus metrics
+
+`GET /v1/metrics` is JSON, so an operator running Prometheus/Grafana had to
+scrape it through a shim. `GET /v1/metrics/prometheus` serves the same
+snapshot as Prometheus exposition text (`text/plain; version=0.0.4`), rendered
+by `renderPrometheusMetrics` in `src/ops/prometheus.ts` — point a scrape job
+at it directly. Every series is a gauge under the `rvn_agent_api_` prefix
+(the counts describe the retained audit chain, which archiving can shrink, so
+they are not counters); totals are the sums of the per-kind / per-agent /
+per-endpoint series, and the oldest-pending-hold age is absent when no hold is
+pending. Same auth treatment and read purity as `/v1/metrics`. The MCP
+`get_metrics_prometheus` tool and the LangChain `get_metrics_prometheus()`
+method/tool expose the same text. Verify with `pnpm test:prometheus`.
 
 ## Balance-aware simulate
 

@@ -156,14 +156,15 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("27 tools built", len(tools) == 27, sorted(by_name))
+        check("28 tools built", len(tools) == 28, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
                "approve_intent", "deny_intent", "pending_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
                "rollback_policy", "get_ratelimit",
-               "get_anomaly_stats", "get_metrics", "get_wallet_balances",
+               "get_anomaly_stats", "get_metrics", "get_metrics_prometheus",
+               "get_wallet_balances",
                "get_wallet_address",
                "get_openapi", "get_docs", "get_audit",
                "archive_audit", "create_wallet"} == set(by_name))
@@ -222,6 +223,17 @@ def main():
               tool_metrics.get("decisions", {}).get("total") ==
               metrics.get("decisions", {}).get("total")
               and tool_metrics.get("store") == "memory", tool_metrics)
+        prom = client.get_metrics_prometheus()
+        check("client get_metrics_prometheus: exposition text with the same counts",
+              isinstance(prom, str)
+              and "# TYPE rvn_agent_api_decisions gauge" in prom
+              and 'rvn_agent_api_decisions{kind="ALLOW"}' in prom
+              and f'rvn_agent_api_audit_entries {metrics["audit"]["entries"]}' in prom
+              and 'rvn_agent_api_info{store="memory"} 1' in prom,
+              prom[:300])
+        tool_prom = by_name["get_metrics_prometheus"].invoke({})
+        check("tool get_metrics_prometheus returns the same exposition text",
+              tool_prom == prom, tool_prom[:200])
         balances = client.get_wallet_balances(AGENT)
         check("client get_wallet_balances: agent RVN below the 1,000,000 start, issued coins listed",
               balances.get("rvnBaseUnits", "").isdigit()

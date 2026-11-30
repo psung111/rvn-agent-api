@@ -31,6 +31,10 @@
  *     too; the dedicated count exists so an operator can read "how many
  *     holds died unapproved" without scraping reason codes.
  *
+ * The same snapshot is also served as Prometheus exposition text by
+ * GET /v1/metrics/prometheus (v0.46.0) — see `renderPrometheusMetrics`
+ * in src/ops/prometheus.ts.
+ *
  * The payload carries no policy internals and no secrets: agent ids,
  * intent kinds, reason codes, webhook endpoint URLs, and counts only.
  */

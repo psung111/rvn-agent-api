@@ -110,9 +110,10 @@ class RvnApiClient:
         method: str,
         path: str,
     ) -> str:
-        """Like :meth:`_call`, but for the one route that returns HTML
-        (GET /v1/docs): returns the raw response body as text. A non-2xx
-        status still raises :class:`RvnApiError`."""
+        """Like :meth:`_call`, but for the routes that return text
+        (GET /v1/docs, GET /v1/metrics/prometheus): returns the raw
+        response body as text. A non-2xx status still raises
+        :class:`RvnApiError`."""
         url = self.base_url + path
         headers: dict[str, str] = {}
         if self.api_key:
@@ -384,6 +385,15 @@ class RvnApiClient:
         failures by endpoint, approval hold age (oldest pending), and the
         store backend."""
         return self._call("GET", "/v1/metrics")
+
+    def get_metrics_prometheus(self) -> str:
+        """Read-only ops metrics in Prometheus exposition format: the same
+        counts as :meth:`get_metrics` — decisions by kind and reason code,
+        rate-limit 429s by agent and kind, webhook deliveries by endpoint,
+        approval hold age, and the store backend — rendered as text/plain
+        for a Prometheus / Grafana scrape job. Returns the raw exposition
+        text."""
+        return self._call_text("GET", "/v1/metrics/prometheus")
 
     def get_wallet_balances(self, agent_id: Optional[str] = None) -> dict[str, Any]:
         """Read-only wallet balances: the wallet's RVN balance plus every

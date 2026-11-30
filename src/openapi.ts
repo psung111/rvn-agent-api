@@ -48,7 +48,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.45.0',
+    version: '0.46.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -62,6 +62,7 @@ export const openApiDocument = {
   tags: [
     { name: 'Health', description: 'Liveness, ops metrics, and this contract.' },
     { name: 'Assets', description: 'Policy-gated asset operations and reads.' },
+    { name: 'Registry', description: 'Agent Asset Registry indexer + explorer (read-only, indexed DB — spec docs/agent-asset-registry-spec.md §6).' },
     { name: 'Intents', description: 'Approval flow and dry-run simulation.' },
     { name: 'Policies', description: 'Per-agent policy documents and presets.' },
     { name: 'Observability', description: 'Rate-limit and anomaly stats, audit trail and retention.' },
@@ -133,6 +134,27 @@ export const openApiDocument = {
           '200': {
             description: 'Current metrics.',
             content: { 'application/json': { schema: { $ref: '#/components/schemas/Metrics' } } },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+    '/v1/metrics/prometheus': {
+      get: {
+        tags: ['Health'],
+        summary: 'Ops metrics (Prometheus format)',
+        description:
+          'Read-only. The same snapshot as GET /v1/metrics — decision counts by kind and reason ' +
+          'code, rate-limit 429s by agent and kind, webhook deliveries by endpoint, approval hold ' +
+          'age, and the store backend — rendered as Prometheus exposition text, so a Prometheus / ' +
+          'Grafana scrape job can read the API directly instead of shimming the JSON endpoint. ' +
+          'Every series is a gauge (the counts describe the retained chain, which archiving can ' +
+          'shrink); totals are the sums of the per-kind / per-agent / per-endpoint series. ' +
+          'Polling writes nothing.',
+        responses: {
+          '200': {
+            description: 'Current metrics in Prometheus exposition format.',
+            content: { 'text/plain': { schema: { type: 'string' } } },
           },
           '401': { $ref: '#/components/responses/Unauthorized' },
         },
@@ -482,6 +504,140 @@ export const openApiDocument = {
           },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '404': { description: 'Unknown asset.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
+    '/v1/registry': {
+      get: {
+        tags: ['Registry'],
+        summary: 'Registry explorer UI',
+        description:
+          'A single self-contained HTML page (no framework, no external assets) for searching the ' +
+          'indexed registry, viewing an asset\'s metadata and verification status, and verifying a ' +
+          'sha256. It talks only to the registry API on the same origin, so it works offline on a ' +
+          'seeded DB. Unauthenticated like /v1/docs when auth is off; a per-agent key needs the ' +
+          '\'read\' scope when auth is on.',
+        responses: {
+          '200': {
+            description: 'The explorer page as HTML.',
+            content: { 'text/html': { schema: { type: 'string' } } },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+    '/v1/registry/assets': {
+      get: {
+        tags: ['Registry'],
+        summary: 'Search indexed registry assets',
+        description:
+          'Read-only search over the indexed DB (SQLite) — never the live node. Filters combine ' +
+          '(AND): kind (MODEL | DATASET | OUTPUT | LICENSE | CREDENTIAL | AGENT), agent (\'7F3A\' or ' +
+          '\'AGENT/7F3A\', matching the metadata issuer_agent or the AGENT/<id> name prefix), ' +
+          'base_model, eval_min (verifier-trusted scores only count toward the threshold in the ' +
+          'sense that the score itself is stored; trust is reported per asset as evalTrusted), ' +
+          'name (case-insensitive substring). Returns indexed assets with their validated metadata.',
+        parameters: [
+          { name: 'kind', in: 'query', required: false, schema: { type: 'string', enum: ['MODEL', 'DATASET', 'OUTPUT', 'LICENSE', 'CREDENTIAL', 'AGENT'] } },
+          { name: 'agent', in: 'query', required: false, schema: { type: 'string' }, description: 'Agent short id (7F3A) or full id (AGENT/7F3A).' },
+          { name: 'base_model', in: 'query', required: false, schema: { type: 'string' } },
+          { name: 'eval_min', in: 'query', required: false, schema: { type: 'number', minimum: 0, maximum: 1 } },
+          { name: 'name', in: 'query', required: false, schema: { type: 'string' }, description: 'Case-insensitive substring of the asset name.' },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 500, default: 100 } },
+        ],
+        responses: {
+          '200': {
+            description: 'Matching indexed assets.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['assets', 'count'],
+                  properties: {
+                    assets: { type: 'array', items: { $ref: '#/components/schemas/RegistryAsset' } },
+                    count: { type: 'integer' },
+                  },
+                },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+    '/v1/registry/assets/{name}': {
+      get: {
+        tags: ['Registry'],
+        summary: 'One indexed registry asset',
+        description:
+          'The indexed record for one asset name (URL-encode `/` and `#`, as with GET /v1/assets/{name}). ' +
+          'Includes the on-chain ipfsHash, the validated IPFS metadata, the metadata status ' +
+          '(verified / unverifiable / invalid) and whether its eval score is verifier-trusted.',
+        parameters: [
+          { name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Asset name, e.g. OUTPUT%23TASK-99120.' },
+        ],
+        responses: {
+          '200': {
+            description: 'The indexed asset.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/RegistryAsset' } } },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '404': { description: 'Asset is not in the registry index.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
+    '/v1/registry/verify': {
+      get: {
+        tags: ['Registry'],
+        summary: 'Verify a sha256 against the indexed metadata',
+        description:
+          'Compares the supplied sha256 (case-insensitive) with the sha256 in the asset\'s indexed ' +
+          'metadata: match, mismatch, or unverifiable (asset not indexed, or its metadata carries ' +
+          'no sha256). An unknown asset is a 404 with result unverifiable.',
+        parameters: [
+          { name: 'asset', in: 'query', required: true, schema: { type: 'string' }, description: 'Asset name, e.g. OUTPUT#TASK-99120.' },
+          { name: 'sha256', in: 'query', required: true, schema: { type: 'string' }, description: 'The sha256 to compare, 64 hex chars.' },
+        ],
+        responses: {
+          '200': {
+            description: 'The verification outcome.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/RegistryVerifyResult' } } },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '404': { description: 'Asset is not in the registry index (result unverifiable).', content: { 'application/json': { schema: { $ref: '#/components/schemas/RegistryVerifyResult' } } } },
+        },
+      },
+    },
+    '/v1/registry/agents/{agentId}/assets': {
+      get: {
+        tags: ['Registry'],
+        summary: 'Indexed assets for one agent',
+        description:
+          'Every indexed asset whose metadata issuer_agent is the agent, or whose name sits under ' +
+          'the agent\'s AGENT/<id> prefix. agentId is the short id (7F3A) or the full id (AGENT/7F3A).',
+        parameters: [
+          { name: 'agentId', in: 'path', required: true, schema: { type: 'string' }, description: 'Agent short id or full id.' },
+        ],
+        responses: {
+          '200': {
+            description: 'The agent\'s indexed assets.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['agentId', 'assets', 'count'],
+                  properties: {
+                    agentId: { type: 'string' },
+                    assets: { type: 'array', items: { $ref: '#/components/schemas/RegistryAsset' } },
+                    count: { type: 'integer' },
+                  },
+                },
+              },
+            },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
         },
       },
     },
@@ -1370,6 +1526,43 @@ export const openApiDocument = {
           reissuable: { type: 'boolean' },
           has_ipfs: { type: 'boolean' },
           ipfs_hash: { type: 'string' },
+        },
+      },
+      RegistryAsset: {
+        type: 'object',
+        description:
+          'One indexed registry asset (spec §3, §6). ownerAddress / txid / blockHeight are null: ' +
+          'ravend listassets / getassetdata do not report them, so they are never invented; ' +
+          'indexedAtHeight is the chain height at index time.',
+        required: ['name', 'kind', 'amount', 'units', 'reissuable', 'metadataStatus', 'evalTrusted', 'indexedAtMs'],
+        properties: {
+          name: { type: 'string', description: 'Asset name, e.g. AGENT/7F3A/MODEL-GPTX-V3#LORA-123.' },
+          kind: { type: 'string', enum: ['MODEL', 'DATASET', 'OUTPUT', 'LICENSE', 'CREDENTIAL', 'AGENT', 'UNKNOWN'] },
+          amount: { type: 'string', description: 'On-chain amount, decimal string in base units.' },
+          units: { type: 'integer' },
+          reissuable: { type: 'boolean' },
+          ipfsHash: { type: 'string', description: 'On-chain IPFS CID pointer, when the asset carries one.' },
+          ownerAddress: { type: 'string', nullable: true, description: 'Null — not reported by the node RPCs the indexer uses.' },
+          txid: { type: 'string', nullable: true, description: 'Null — not reported by the node RPCs the indexer uses.' },
+          blockHeight: { type: 'integer', nullable: true, description: 'Null — issuance height is not reported by the node RPCs the indexer uses.' },
+          indexedAtHeight: { type: 'integer', nullable: true, description: 'Chain height at index time.' },
+          metadata: { type: 'object', nullable: true, additionalProperties: true, description: 'The §3 metadata document from IPFS, when fetched and parsed.' },
+          metadataStatus: { type: 'string', enum: ['verified', 'unverifiable', 'invalid'] },
+          metadataError: { type: 'string', nullable: true, description: 'Why the metadata is unverifiable or invalid.' },
+          evalTrusted: { type: 'boolean', description: 'True only when eval_score is backed by an indexed verifier-issued CREDENTIAL# asset.' },
+          indexedAtMs: { type: 'integer' },
+        },
+      },
+      RegistryVerifyResult: {
+        type: 'object',
+        required: ['asset', 'storedSha256', 'suppliedSha256', 'result', 'reason'],
+        properties: {
+          asset: { type: 'string' },
+          storedSha256: { type: 'string', nullable: true, description: 'sha256 from the indexed metadata, or null when the asset carries none.' },
+          suppliedSha256: { type: 'string' },
+          result: { type: 'string', enum: ['match', 'mismatch', 'unverifiable'] },
+          reason: { type: 'string' },
+          evalTrusted: { type: 'boolean' },
         },
       },
       AuditEntry: {

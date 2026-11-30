@@ -1,4 +1,67 @@
 # Changelog
+## 2026-11-30 — v0.46.0 (Prometheus-format metrics export, item complete)
+
+- Prometheus-format metrics export: `GET /v1/metrics` is JSON, so an
+  operator running Prometheus/Grafana had to scrape it through a shim.
+  New `src/ops/prometheus.ts` — pure `renderPrometheusMetrics()`
+  turning the same `OpsMetrics` snapshot behind `GET /v1/metrics` into
+  exposition text (`text/plain; version=0.0.4`). Every series is a
+  gauge under the `rvn_agent_api_` prefix (the counts describe the
+  retained audit chain, which archiving can shrink, so they are not
+  counters); totals are the sums of the per-kind / per-agent /
+  per-endpoint series, so nothing is lost. Label values are escaped per
+  the format (`\`, `"`, newline); output is deterministic (sorted label
+  values, all three decision kinds always emitted even at zero,
+  HELP/TYPE lines even for empty families); the oldest-pending-hold age
+  is omitted when no hold is pending, and non-finite numbers degrade to
+  0 so a strange snapshot can never break a scrape. No timestamps —
+  the scrape time is the sample time. New
+  `GET /v1/metrics/prometheus` (same auth treatment and read purity as
+  `/v1/metrics` — a key with read scope when auth is on; the two routes
+  share a `loadOpsMetrics()` helper).
+- No new route or tool beyond the export itself: new
+  `get_metrics_prometheus` MCP tool (via the existing `apiText` path)
+  and LangChain client method + tool (28 tools now), keeping the
+  "adapters cover every route" invariant, and the OpenAPI spec gained
+  the route (the drift test covers it). `initialize` now reports server
+  version 0.46.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and a new "Prometheus metrics" section.
+- New checks: `pnpm test:prometheus` (`demo/prometheus-test.ts`, 29
+  checks — label-escaping and render units incl. sorted/escaped output
+  and the non-finite fallback, a booted-API integration — fresh zeros,
+  ALLOW/DENY/hold series, pending cleared on approve, read purity,
+  JSON/Prometheus agreement on the decision total, chain valid — and an
+  auth-on leg proving keyless 401 / read-only 200 / write-only 403 /
+  operator 200), a new MCP smoke section (29), and
+  `pnpm test:langchain` (28 tools, client + tool prometheus shape).
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:quorum`, `pnpm test:auth`, `pnpm test:mcp-auth`,
+  `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:prometheus` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration.
+- The Prometheus-format metrics export item is complete; the next top
+  item is restricted-asset freeze/unfreeze.
+
+
 
 ## 2026-11-29 — v0.45.0 (Hold expiry, slice 2 — item complete)
 

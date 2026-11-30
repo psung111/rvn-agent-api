@@ -55,7 +55,8 @@ import {
   type RvnPolicy,
 } from './policy/index.js';
 import { storeFromEnv, type Store } from './store/index.js';
-import { computeMetrics } from './ops/metrics.js';
+import { computeMetrics, type OpsMetrics } from './ops/metrics.js';
+import { renderPrometheusMetrics } from './ops/prometheus.js';
 import { openApiDocument } from './openapi.js';
 import { renderDocsHtml } from './docs.js';
 import { notifierFromEnv, telegramConfigFromEnv } from './approvals/notifier.js';
@@ -70,6 +71,8 @@ import { parseCallbackData, formatResolvedMessage, formatHoldExpiredMessage, typ
 import { TelegramApi } from './approvals/telegram-api.js';
 import { MockRvnNode } from './rvn/mock.js';
 import { RvnRpcClient } from './rvn/client.js';
+import { renderRegistryExplorerHtml } from './registry/explorer-html.js';
+import { RegistryStore } from './registry/store.js';
 import { checkChainGuardrail, mainnetAllowedFromEnv, MainnetGuardrailError } from './rvn/guardrail.js';
 import { getAgentWallet, getOrCreateAgentWallet, getOrCreateWalletAddress, getWalletAddress } from './rvn/wallets.js';
 import type { RvnNode } from './rvn/types.js';
@@ -80,6 +83,11 @@ const PORT = Number(process.env.PORT ?? 3001);
 // Durable state behind the store seam: Postgres when RVN_DATABASE_URL is set
 // and reachable, in-memory otherwise (see src/store/index.ts).
 let store: Store;
+// Agent Asset Registry index (v0.46.0): a SQLite DB of indexed RVN assets
+// (src/registry/), opened at boot from RVN_REGISTRY_DB (default
+// data/registry.sqlite). Seeded offline with `pnpm registry:seed`; the
+// explorer routes below read only this DB, never the live node.
+let registry: RegistryStore;
 const approvalNotifier = notifierFromEnv();
 const webhookDispatcher = webhookDispatcherFromEnv();
 // Audit retention (v0.24.0): entries older than retentionDays are archived
@@ -134,7 +142,15 @@ const node = getNode();
 async function main() {
   const app = Fastify({ logger: true });
   store = await storeFromEnv((msg) => app.log.warn(msg));
+  const registryDbPath = process.env.RVN_REGISTRY_DB ?? join(process.cwd(), 'data', 'registry.sqlite');
+  registry = new RegistryStore(registryDbPath);
+  app.log.info(`registry: sqlite ${registryDbPath} (${registry.count()} asset(s), migrations ${registry.appliedMigrations.join(',')})`);
   const shutdown = () => {
+    try {
+      registry.close();
+    } catch (err) {
+      app.log.error({ err }, 'registry close failed');
+    }
     store
       .close()
       .catch((err) => app.log.error({ err }, 'store close failed'))
@@ -920,6 +936,11 @@ async function main() {
         endpoints: webhookDispatcher.endpointCount,
         retry: webhookDispatcher.retryOptions,
       },
+      registry: {
+        assets: registry.count(),
+        byStatus: registry.countByStatus(),
+        migrations: registry.appliedMigrations,
+      },
       ...(await node.getInfo()),
     };
   });
@@ -954,7 +975,7 @@ async function main() {
    * so polling it cannot change what the next submit sees. Counts cover
    * the retained chain only — archived slices are in the archive files.
    */
-  app.get('/v1/metrics', async () => {
+  async function loadOpsMetrics(): Promise<OpsMetrics> {
     const nowMs = Date.now();
     const entries = await store.audit.all();
     const pending = await store.intents.pending(nowMs);
@@ -964,6 +985,24 @@ async function main() {
       chainValid,
       uptimeSeconds: process.uptime(),
     });
+  }
+
+  app.get('/v1/metrics', async () => loadOpsMetrics());
+
+  /**
+   * Prometheus-format metrics (read-only, v0.46.0): the same snapshot as
+   * GET /v1/metrics, rendered as Prometheus exposition text
+   * (`text/plain; version=0.0.4`) by `renderPrometheusMetrics` in
+   * src/ops/prometheus.ts, so a Prometheus/Grafana scrape job can read
+   * the API directly instead of shimming the JSON endpoint. Same auth
+   * treatment as /v1/metrics (a key with read scope when auth is on),
+   * same read purity — polling it writes nothing.
+   */
+  app.get('/v1/metrics/prometheus', async (_req, reply) => {
+    const metrics = await loadOpsMetrics();
+    return reply
+      .type('text/plain; version=0.0.4; charset=utf-8')
+      .send(renderPrometheusMetrics(metrics));
   });
 
   /**
@@ -1225,6 +1264,96 @@ async function main() {
     const asset = await node.getAssetData(name);
     if (!asset) return reply.code(404).send({ error: 'unknown asset' });
     return asset;
+  });
+
+  /**
+   * Agent Asset Registry explorer (v0.46.0, spec §6): read-only routes
+   * over the indexed DB (src/registry/), never the live node — a search
+   * answers from SQLite, so the explorer works offline on a seeded DB.
+   * The index itself is built by the indexer CLI (`pnpm registry:index`
+   * against a live node) or the seed script (`pnpm registry:seed`).
+   * GETs, so a per-agent key needs only the 'read' scope when auth is on.
+   */
+  app.get('/v1/registry', async (_req, reply) => {
+    return reply.type('text/html; charset=utf-8').send(renderRegistryExplorerHtml());
+  });
+
+  app.get('/v1/registry/assets', async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const evalMin = q.eval_min === undefined ? undefined : Number(q.eval_min);
+    if (evalMin !== undefined && (!Number.isFinite(evalMin) || evalMin < 0 || evalMin > 1)) {
+      return reply.code(400).send({ error: 'eval_min must be a number in [0, 1]' });
+    }
+    const limit = q.limit === undefined ? undefined : Number(q.limit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      return reply.code(400).send({ error: 'limit must be a positive integer' });
+    }
+    const assets = registry.search({
+      kind: typeof q.kind === 'string' && q.kind ? q.kind : undefined,
+      agent: typeof q.agent === 'string' && q.agent ? q.agent : undefined,
+      baseModel: typeof q.base_model === 'string' && q.base_model ? q.base_model : undefined,
+      evalMin,
+      nameContains: typeof q.name === 'string' && q.name ? q.name : undefined,
+      limit,
+    });
+    return { assets, count: assets.length };
+  });
+
+  app.get('/v1/registry/assets/:name', async (req, reply) => {
+    const { name } = req.params as { name: string };
+    const asset = registry.get(name);
+    if (!asset) return reply.code(404).send({ error: 'unknown asset' });
+    return asset;
+  });
+
+  app.get('/v1/registry/verify', async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const assetName = typeof q.asset === 'string' && q.asset ? q.asset : '';
+    const supplied = typeof q.sha256 === 'string' && q.sha256 ? q.sha256 : '';
+    if (!assetName || !supplied) {
+      return reply.code(400).send({ error: 'asset and sha256 are required' });
+    }
+    const stored = registry.get(assetName);
+    if (!stored) {
+      return reply.code(404).send({
+        asset: assetName.toUpperCase(),
+        storedSha256: null,
+        suppliedSha256: supplied.toLowerCase(),
+        result: 'unverifiable',
+        reason: 'asset is not in the registry index',
+      });
+    }
+    const storedSha = stored.metadata?.sha256 ?? null;
+    if (!storedSha) {
+      return {
+        asset: stored.name,
+        storedSha256: null,
+        suppliedSha256: supplied.toLowerCase(),
+        result: 'unverifiable',
+        reason:
+          stored.metadataStatus === 'unverifiable'
+            ? 'asset metadata could not be verified (no ipfs hash or fetch failed)'
+            : 'asset metadata carries no sha256',
+        evalTrusted: stored.evalTrusted,
+      };
+    }
+    const match = storedSha.toLowerCase() === supplied.toLowerCase();
+    return {
+      asset: stored.name,
+      storedSha256: storedSha.toLowerCase(),
+      suppliedSha256: supplied.toLowerCase(),
+      result: match ? 'match' : 'mismatch',
+      reason: match
+        ? 'supplied sha256 equals the sha256 in the indexed metadata'
+        : 'supplied sha256 differs from the sha256 in the indexed metadata',
+      evalTrusted: stored.evalTrusted,
+    };
+  });
+
+  app.get('/v1/registry/agents/:agentId/assets', async (req) => {
+    const { agentId } = req.params as { agentId: string };
+    const assets = registry.assetsForAgent(agentId);
+    return { agentId, assets, count: assets.length };
   });
 
   app.post('/v1/intents/:id/approve', async (req, reply) => {

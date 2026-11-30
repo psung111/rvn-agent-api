@@ -22,6 +22,7 @@
  *   - get_ratelimit    -> GET  /v1/ratelimit/:agentId
  *   - get_anomaly_stats -> GET /v1/anomaly/:agentId
  *   - get_metrics      -> GET  /v1/metrics
+ *   - get_metrics_prometheus -> GET /v1/metrics/prometheus (Prometheus exposition text)
  *   - get_wallet_balances -> GET /v1/wallet/balances
  *   - archive_audit    -> POST /v1/audit/archive
  *   - get_openapi      -> GET  /v1/openapi.json (the machine-readable contract)
@@ -381,6 +382,20 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'get_metrics_prometheus',
+    description:
+      'Read ops metrics in Prometheus exposition format (GET /v1/metrics/prometheus): the same ' +
+      'counts as get_metrics — decisions by kind and reason code, rate-limit 429s by agent and ' +
+      'kind, webhook deliveries by endpoint, approval hold age, and the store backend — rendered ' +
+      'as text/plain for a Prometheus / Grafana scrape job. Returns the raw exposition text. ' +
+      'Read-only — the read writes nothing to the audit chain, so polling it cannot change what ' +
+      'the next submit sees.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
     name: 'get_wallet_balances',
     description:
       'Read the wallet\'s balances (GET /v1/wallet/balances): the RVN balance plus every asset ' +
@@ -509,7 +524,7 @@ async function api(path: string, init?: RequestInit): Promise<{ status: number; 
   return { status: res.status, body };
 }
 
-/** Like `api()`, but for the one route that returns HTML (GET /v1/docs). */
+/** Like `api()`, but for the routes that return text (GET /v1/docs, GET /v1/metrics/prometheus). */
 async function apiText(path: string): Promise<{ status: number; text: string }> {
   const res = await fetch(`${API}${path}`, {
     headers: {
@@ -701,6 +716,10 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const { status, body } = await api('/v1/metrics');
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
     }
+    case 'get_metrics_prometheus': {
+      const { status, text } = await apiText('/v1/metrics/prometheus');
+      return textResult({ httpStatus: status, text }, status >= 400);
+    }
     case 'get_wallet_balances': {
       const agentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
       const path = agentId === undefined
@@ -775,7 +794,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.45.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.46.0' },
       });
     }
     case 'notifications/initialized':
