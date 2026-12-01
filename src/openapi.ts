@@ -48,7 +48,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.46.0',
+    version: '0.47.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -421,6 +421,50 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/assets/freeze': {
+      post: {
+        tags: ['Assets'],
+        summary: 'Freeze an address for a restricted asset',
+        description:
+          'Policy-gated like a transfer (per-op transfer cap, transfer approval threshold, ' +
+          'destination allowlist) — the asset-name pattern is applied to the name after the ' +
+          'leading `$`, so the default pattern denies every freeze until the operator opts in ' +
+          'with a pattern like `^\\$?[A-Z0-9._]{3,30}$`. The address is the freeze target, ' +
+          'not a funds destination, but it is the intent\'s destination, so the allowlist and ' +
+          'blocked gates read it like a transfer\'s. A freeze has no quantity: qty is fixed at 1 ' +
+          '(omit it, or pass "1" — anything else is a 400). The only cost is the estimated miner ' +
+          'fee, so the funding gate refuses a policy ALLOW the wallet cannot fund with ' +
+          'INSUFFICIENT_RVN_BALANCE. Unknown or non-restricted asset, or an already-frozen ' +
+          'address: 502.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name', 'address'],
+                properties: {
+                  name: { type: 'string', description: 'Restricted asset name, e.g. $MYCOIN (must exist and be restricted).' },
+                  address: { type: 'string', description: 'Address to freeze for this asset.' },
+                  toAddress: { type: 'string', description: 'Alias for address.' },
+                  qty: { type: 'string', description: 'Must be "1" when given; defaults to "1".', enum: ['1'] },
+                  agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'ALLOW — executed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '202': { description: 'REQUIRE_APPROVAL — held for a human approver.', content: { 'application/json': { schema: { $ref: '#/components/schemas/HeldResult' } } } },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { description: 'DENY, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '429': { description: 'Rate limit exceeded.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
     '/v1/assets/transfer': {
       post: {
         tags: ['Assets'],
@@ -655,7 +699,7 @@ export const openApiDocument = {
           '(read-only) — a transfer needs the wallet to hold the qty, a supply-creating op needs ' +
           'enough RVN for the issuance fee plus the estimated miner fee (from the node fee rate ' +
           'and the estimated transaction size; a transfer needs enough RVN for the miner fee on ' +
-          'top of the asset qty) — and an ALLOW the wallet cannot fund is reported as ' +
+          'top of the asset qty, a freeze needs enough RVN for the miner fee alone) — and an ALLOW the wallet cannot fund is reported as ' +
           'DENY with INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE, with the `funding` ' +
           'object carrying the requirement and the balance seen. When the node cannot estimate a ' +
           'fee rate the check degrades to the issuance fee / asset qty alone. A policy DENY or hold carries no ' +
@@ -668,10 +712,10 @@ export const openApiDocument = {
                 type: 'object',
                 required: ['op', 'qty', 'destination'],
                 properties: {
-                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique'], description: 'Operation to simulate.' },
+                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze'], description: 'Operation to simulate.' },
                   assetName: { type: 'string', description: 'Asset name (alias: name).' },
                   name: { type: 'string', description: 'Alias for assetName.' },
-                  qty: { type: 'string', description: 'Quantity in base units (decimal string). Defaults to "1" for op unique.' },
+                  qty: { type: 'string', description: 'Quantity in base units (decimal string). Defaults to "1" for op unique or freeze.' },
                   destination: { type: 'string', description: 'Destination address (alias: toAddress).' },
                   toAddress: { type: 'string', description: 'Alias for destination.' },
                   agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
@@ -1393,10 +1437,10 @@ export const openApiDocument = {
         properties: {
           id: { type: 'string' },
           agentId: { type: 'string' },
-          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique'] },
-          assetName: { type: 'string', description: 'Asset name, uppercased (e.g. MYCOIN, MYCOIN/REWARDS, ROOT#TAG).' },
-          qtyBaseUnits: { type: 'string', description: 'Quantity in base units (decimal string). Unique assets are always "1".' },
-          destination: { type: 'string', description: 'Destination address.' },
+          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'freeze_asset_address'] },
+          assetName: { type: 'string', description: 'Asset name, uppercased (e.g. MYCOIN, MYCOIN/REWARDS, ROOT#TAG, $MYCOIN).' },
+          qtyBaseUnits: { type: 'string', description: 'Quantity in base units (decimal string). Unique assets and freezes are always "1".' },
+          destination: { type: 'string', description: 'Destination address — for a freeze, the address being frozen.' },
           requestedAtMs: { type: 'integer', description: 'Epoch ms when the intent was submitted.' },
           execParams: {
             type: 'object',

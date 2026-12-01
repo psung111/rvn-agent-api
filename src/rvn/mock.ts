@@ -87,11 +87,17 @@ interface MockWalletState {
  * registry (asset metadata lives on-chain, not in a wallet — ravend's
  * `listassets` / `getassetdata` are global RPCs), the block height, the
  * fee rate, the chain name, and the address counter (addresses are
- * globally unique, like on a real node).
+ * globally unique, like on a real node). Restricted assets
+ * (`restrictedAssets`, the `$`-prefixed names) and the frozen-address
+ * state (`frozenAddresses`, asset -> frozen addresses) are chain-global
+ * too — freezing an address for an asset is on-chain state, visible
+ * from every wallet.
  */
 interface MockRegistry {
   wallets: Map<string, MockWalletState>;
   assets: Map<string, AssetInfo>;
+  restrictedAssets: Set<string>;
+  frozenAddresses: Map<string, Set<string>>;
   blocks: number;
   feeRate: bigint | null;
   chain: string;
@@ -105,6 +111,8 @@ function newRegistry(): MockRegistry {
   const registry: MockRegistry = {
     wallets: new Map(),
     assets: new Map(),
+    restrictedAssets: new Set(),
+    frozenAddresses: new Map(),
     blocks: 3_100_000,
     feeRate: mockFeeRateFromEnv(),
     chain: mockChainFromEnv(),
@@ -188,9 +196,42 @@ export class MockRvnNode implements RvnNode {
   }
 
   /** Estimated miner fee for an op at this mock's fee rate; 0 when the rate is unestimable — the check degrades to fee-only, so execution must too. */
-  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset'): bigint {
+  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address'): bigint {
     if (this.registry.feeRate === null) return 0n;
     return BigInt(estimateMinerFeeBaseUnits(kind, this.registry.feeRate.toString()));
+  }
+
+  /**
+   * Check the wallet can cover the estimated miner fee for an op, or throw
+   * exactly as ravend would when it cannot — checked before any state
+   * moves, so a failed op charges nothing. Returns the fee and the address
+   * it will come from; the caller debits it (via debitMinerFee) only once
+   * the op's own state moves have succeeded, so an op that fails on its
+   * own validation (e.g. a transfer of more than the address holds)
+   * charges no fee. The funding check requires the same RVN, so check
+   * and execution agree. Without a fromAddress the wallet's operator
+   * address pays (the old shared pool), so direct node calls keep
+   * their previous behavior.
+   */
+  private checkMinerFee(
+    kind: 'transfer_asset' | 'freeze_asset_address',
+    op: string,
+    fromAddress?: string,
+  ): { feeAddress: string; minerFee: bigint } {
+    const minerFee = this.minerFeeFor(kind);
+    const feeAddress = fromAddress ?? this.state.operatorAddress;
+    const feeBalance = this.rvnBalanceOf(feeAddress);
+    if (feeBalance < minerFee) {
+      throw new Error(
+        `insufficient RVN balance for ${op} miner fee (needs ${minerFee}, wallet holds ${feeBalance})`,
+      );
+    }
+    return { feeAddress, minerFee };
+  }
+
+  /** Debit a miner fee already approved by checkMinerFee. */
+  private debitMinerFee(feeAddress: string, minerFee: bigint): void {
+    this.state.rvnBalances.set(feeAddress, this.rvnBalanceOf(feeAddress) - minerFee);
   }
 
   /**
@@ -316,7 +357,12 @@ export class MockRvnNode implements RvnNode {
   }): Promise<string> {
     const name = opts.name.toUpperCase();
     if (this.registry.assets.has(name)) throw new Error(`asset ${name} already exists`);
-    if (!/^[A-Z0-9._]{3,30}$/.test(name)) throw new Error(`invalid asset name ${name}`);
+    // Restricted assets (v0.47.0) carry a leading `$` — the mock accepts
+    // them here as a stand-in for ravend's `issuerestrictedasset` (the
+    // API has no restricted-issuance route yet; a `$` name reaches the
+    // mock only when the agent's assetNamePattern allows it), and records
+    // them in the restricted set so `freezeAddress` can enforce it.
+    if (!/^\$?[A-Z0-9._]{3,30}$/.test(name)) throw new Error(`invalid asset name ${name}`);
     const qty = BigInt(opts.qty);
     if (qty <= 0n) throw new Error('qty must be positive');
     // The issuance fee is paid only when the issue actually happens —
@@ -331,6 +377,7 @@ export class MockRvnNode implements RvnNode {
       reissuable: opts.reissuable ?? true,
       ipfsHash: opts.ipfsHash,
     });
+    if (name.startsWith('$')) this.registry.restrictedAssets.add(name);
     this.creditAsset(name, opts.toAddress, qty);
     this.registry.blocks += 1;
     return `mock-txid-${randomUUID()}`;
@@ -347,15 +394,9 @@ export class MockRvnNode implements RvnNode {
     // the funding check requires the same RVN, so check and execution
     // agree here too. The fee comes from the issuing agent's wallet
     // address when one is given (v0.41.0), else the wallet's operator
-    // address.
-    const minerFee = this.minerFeeFor('transfer_asset');
-    const feeAddress = fromAddress ?? this.state.operatorAddress;
-    const feeBalance = this.rvnBalanceOf(feeAddress);
-    if (feeBalance < minerFee) {
-      throw new Error(
-        `insufficient RVN balance for transfer miner fee (needs ${minerFee}, wallet holds ${feeBalance})`,
-      );
-    }
+    // address. It is debited only after the asset moves below, so a
+    // transfer that fails on its own balance charges no fee.
+    const fee = this.checkMinerFee('transfer_asset', 'transfer', fromAddress);
     // Per-address asset balances (v0.42.0): with a fromAddress the
     // transfer debits only that address — an agent can only transfer
     // assets its own wallet address holds, so one agent cannot spend
@@ -384,9 +425,55 @@ export class MockRvnNode implements RvnNode {
     }
     this.state.addresses.add(toAddress);
     this.creditAsset(name, toAddress, amount);
-    this.state.rvnBalances.set(feeAddress, feeBalance - minerFee);
+    this.debitMinerFee(fee.feeAddress, fee.minerFee);
     this.registry.blocks += 1;
     return `mock-txid-${randomUUID()}`;
+  }
+
+  /**
+   * Freeze an address for a restricted asset (v0.47.0): after this the
+   * address can no longer send or receive that asset until it is
+   * unfrozen (the unfreeze verb is the next slice). The asset must
+   * exist and be restricted (`$`-prefixed, recorded at issue time);
+   * freezing an already-frozen address throws, like ravend. The miner
+   * fee is debited from the agent's wallet address when one is given
+   * (else the operator address) — checked before any state moves, so a
+   * failed freeze charges nothing, and the funding check (which
+   * requires the same RVN) agrees with execution. Frozen state is
+   * chain-global: every wallet view sees the same frozen set.
+   */
+  async freezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.name.toUpperCase();
+    const asset = this.registry.assets.get(name);
+    if (!asset) throw new Error(`unknown asset ${name}`);
+    if (!this.registry.restrictedAssets.has(name)) {
+      throw new Error(`asset ${name} is not a restricted asset`);
+    }
+    if (!opts.address) throw new Error('address is required');
+    const frozen = this.registry.frozenAddresses.get(name);
+    if (frozen?.has(opts.address)) {
+      throw new Error(`address ${opts.address} is already frozen for ${name}`);
+    }
+    const fee = this.checkMinerFee('freeze_asset_address', 'freeze', opts.fromAddress);
+    this.state.addresses.add(opts.address);
+    let set = this.registry.frozenAddresses.get(name);
+    if (!set) {
+      set = new Set();
+      this.registry.frozenAddresses.set(name, set);
+    }
+    set.add(opts.address);
+    this.debitMinerFee(fee.feeAddress, fee.minerFee);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
+  }
+
+  /** Whether an address is frozen for an asset — mock-only read for tests. */
+  isAddressFrozen(assetName: string, address: string): boolean {
+    return this.registry.frozenAddresses.get(assetName.toUpperCase())?.has(address) ?? false;
   }
 
   async reissueAsset(opts: {

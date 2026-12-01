@@ -1359,6 +1359,50 @@ and logs the result in CHANGELOG.md.
   policy-gated flow. Expose freeze/unfreeze as policy-gated intents
   (new intent kind, evaluated like a transfer for caps and
   allowlisting), with the same hold/approve/audit/webhook treatment.
+  - [x] 2026-12-01 — v0.47.0 freeze (slice 1, item partial): new
+    `freeze_asset_address` intent kind, evaluated exactly like a
+    transfer (per-op transfer cap, transfer approval threshold,
+    transfer quorum threshold, destination allowlist/blocked, per-kind
+    `freeze_asset_address` rate-limit bucket) except the asset-name
+    pattern is applied to the name after the leading `$` — the default
+    pattern rejects `$`, so an operator must opt in with a pattern like
+    `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW. A freeze has
+    no quantity (qty fixed at 1, like a unique asset) and no issuance
+    fee: the funding check requires only the estimated miner fee (350
+    vB at the node's fee rate), so a 0-RVN wallet is refused with
+    `INSUFFICIENT_RVN_BALANCE` on submit and in simulate. New
+    `freezeAddress` on the node seam (mock enforces asset-exists +
+    restricted + not-already-frozen and debits the miner fee before any
+    state moves, so a failed freeze charges nothing; real client calls
+    ravend's `freezeaddress` wallet-scoped, like issue/transfer), new
+    `POST /v1/assets/freeze` (`{ name, address }`, `toAddress` accepted
+    as an alias, qty must be '1' when given), and the
+    `freeze_asset_address` MCP tool plus LangChain client method + tool
+    (29 tools now), keeping the "adapters cover every route" invariant.
+    `simulate` accepts `op: 'freeze'` (qty normalized to '1'). The mock
+    accepts `$`-prefixed names on issue as a stand-in for ravend's
+    `issuerestrictedasset` (no restricted-issuance route exists yet)
+    and tracks restricted-ness + frozen state chain-globally; the
+    real-client `freezeaddress` path is implemented against the
+    documented RPC shape and is NOT verified against a live ravend (no
+    live node here). Verified with new `pnpm test:freeze`
+    (`demo/freeze-test.ts`, 76 checks: mock units incl. the exact 3,500
+    sat miner-fee debit and the 0-RVN throw, a stubbed-fetch real-client
+    unit, and booted-API integrations — ALLOW + already-frozen 502,
+    allowlist/threshold/blocked holds and deny, no-`$` and unknown-asset
+    paths, bad bodies, simulate zero-side-effect proofs, the
+    per-kind-bucket 429, and a 0-RVN API proving the funding DENY on
+    submit and in simulate), a new MCP smoke section (30), and
+    `pnpm test:langchain` (29 tools, client + tool freeze shape); demo,
+    mcp-smoke, approvals, telegram-callback, simulate, reissue,
+    subasset, unique, presets, anomaly, store, archive, migrations,
+    partition, webhooks, ratelimit, metrics, prometheus, quorum, auth,
+    mcp-auth, openapi, docs, hold-aging, policy-history, funding,
+    funding-gate, miner-fee, wallet, guardrail, wallets,
+    per-address-assets, agent-wallets, hold-expiry, registry, langchain
+    suites still green. Remainder: unfreeze (slice 2) — the mirror verb
+    (`unfreezeaddress`), same policy treatment, plus the qualifier/tag
+    checks named in the item.
 - [ ] **Operator CLI** — operators still hand-roll curl against the
   API for the everyday jobs: list pending holds, approve/deny one,
   verify the audit chain, read/set a policy. Add a small `pnpm cli`

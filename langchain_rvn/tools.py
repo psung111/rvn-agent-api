@@ -130,6 +130,19 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def freeze_asset_address(name: str, address: str) -> str:
+        """Freeze an address for a restricted Ravencoin asset ($NAME), so
+        it can no longer send or receive that asset until unfrozen.
+        Policy-gated like a transfer. Funding gate: a policy ALLOW the
+        wallet cannot fund (too little RVN for the estimated miner fee)
+        comes back as DENY with INSUFFICIENT_RVN_BALANCE instead of
+        executing."""
+        try:
+            return _dump(client.freeze_asset_address(name, address))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def transfer_asset(asset_name: str, qty: str, destination: str) -> str:
         """Transfer an asset to a destination address, policy-gated. qty is
         a base-unit decimal string. Returns the intent and its decision.
@@ -167,7 +180,7 @@ def build_tools(client: RvnApiClient) -> list:
         decision it WOULD get (ALLOW / REQUIRE_APPROVAL / DENY with reason
         codes) — without persisting anything, recording spend, touching the
         audit chain, or executing. op is issue, transfer, reissue, subasset,
-        or unique. Balance-aware: a policy ALLOW the wallet cannot fund
+        unique, or freeze. Balance-aware: a policy ALLOW the wallet cannot fund
         comes back as DENY with INSUFFICIENT_ASSET_BALANCE /
         INSUFFICIENT_RVN_BALANCE and a funding object — the requirement
         includes the estimated miner fee (issuance fee plus miner fee for
@@ -429,6 +442,7 @@ def build_tools(client: RvnApiClient) -> list:
         reissue_asset,
         issue_subasset,
         issue_unique,
+        freeze_asset_address,
         transfer_asset,
         list_assets,
         get_asset,

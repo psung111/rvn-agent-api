@@ -39,6 +39,10 @@
  *       agent-scoped RVN balance reflects the fee
  *   28. get_wallet_address via MCP (v0.41.0): the agent's wallet address
  *       is stable across calls and distinct per agent
+ *   29. get_metrics_prometheus via MCP (v0.46.0): exposition text with
+ *       the same counts as get_metrics, read-only
+ *   30. freeze_asset_address via MCP (v0.47.0): freeze an address for a
+ *       restricted asset, a second freeze errors, simulate op:'freeze'
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -124,7 +128,7 @@ async function main(): Promise<void> {
   // 2. tools/list
   const list = await send('tools/list');
   const names: string[] = (list.result?.tools ?? []).map((t: any) => t.name);
-  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus']) {
+  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus', 'freeze_asset_address']) {
     check(`tools/list includes ${want}`, names.includes(want), names);
   }
 
@@ -480,7 +484,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.46.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.47.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -492,7 +496,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.46.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.47.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -592,6 +596,38 @@ async function main(): Promise<void> {
     prom.body.text.includes('rvn_agent_api_decisions{kind="ALLOW"}') &&
     prom.body.text.includes('rvn_agent_api_audit_chain_valid 1') &&
     prom.body.text.includes('rvn_agent_api_info{store="memory"} 1'), prom.body.text?.slice(0, 300));
+
+  // 30. freeze_asset_address via MCP (v0.47.0) — freeze an address for a
+  // restricted asset through the policy engine; a second freeze of the
+  // same address errors, and simulate supports op:'freeze'. A fresh agent
+  // avoids the shared smoke agent's rate-limit and policy state.
+  const fAgent = 'mcp-smoke-freeze';
+  const fWallet = (await (await fetch(`${API}/v1/wallets`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  })).json() as any).address as string;
+  const fPolicy = await toolCall('get_policy', { agentId: fAgent });
+  const fSet = await toolCall('set_policy', {
+    agentId: fAgent,
+    policy: { ...fPolicy.body, agentId: fAgent, allowedDestinations: [fWallet], assetNamePattern: '^\\$?[A-Z0-9._]{3,30}$' },
+  });
+  check('set_policy with a $-permitting pattern via MCP 200s',
+    fSet.ok && fSet.body.httpStatus === 200, fSet.body);
+  const fAsset = `$SMOKEFRZ${Date.now() % 1_000_000}`;
+  const fIssue = await toolCall('issue_asset', { agentId: fAgent, name: fAsset, qty: '100', toAddress: fWallet });
+  check('freeze setup: issue restricted asset via MCP is ALLOW',
+    fIssue.ok && fIssue.body.decision?.kind === 'ALLOW', fIssue.body);
+  const fFreeze = await toolCall('freeze_asset_address', { agentId: fAgent, name: fAsset, address: fWallet });
+  check('freeze_asset_address via MCP is ALLOW with txid',
+    fFreeze.ok && fFreeze.body.decision?.kind === 'ALLOW' && !!fFreeze.body.txid, fFreeze.body);
+  const fAgain = await toolCall('freeze_asset_address', { agentId: fAgent, name: fAsset, address: fWallet });
+  check('second freeze of the same address surfaces an error',
+    !fAgain.ok && fAgain.body.error, fAgain.body);
+  const fSim = await toolCall('simulate_intent', {
+    op: 'freeze', agentId: fAgent, assetName: fAsset, destination: fWallet,
+  });
+  check('simulate_intent supports op:freeze',
+    fSim.ok && fSim.body.simulated === true && fSim.body.decision?.kind === 'ALLOW' &&
+    fSim.body.funding?.asset === 'RVN', fSim.body);
 
   child.kill();
   shuttingDown = true;

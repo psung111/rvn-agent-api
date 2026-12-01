@@ -69,7 +69,7 @@ export function formatResolvedMessage(
   approver: string,
   txid?: string,
 ): string {
-  const op = intent.kind === 'issue_asset' ? 'ISSUE' : intent.kind === 'reissue_asset' ? 'REISSUE' : intent.kind === 'issue_unique' ? 'UNIQUE' : 'TRANSFER';
+  const op = intent.kind === 'issue_asset' ? 'ISSUE' : intent.kind === 'reissue_asset' ? 'REISSUE' : intent.kind === 'issue_unique' ? 'UNIQUE' : intent.kind === 'freeze_asset_address' ? 'FREEZE' : 'TRANSFER';
   const headline =
     action === 'approve' ? `✅ Intent approved — RVN agent intent` : `❌ Intent denied — RVN agent intent`;
   const verdict =
@@ -99,7 +99,7 @@ export function formatResolvedMessage(
  * facts — no token, no policy internals.
  */
 export function formatHoldExpiredMessage(intent: RvnIntent, decision: Decision): string {
-  const op = intent.kind === 'issue_asset' ? 'ISSUE' : intent.kind === 'reissue_asset' ? 'REISSUE' : intent.kind === 'issue_unique' ? 'UNIQUE' : 'TRANSFER';
+  const op = intent.kind === 'issue_asset' ? 'ISSUE' : intent.kind === 'reissue_asset' ? 'REISSUE' : intent.kind === 'issue_unique' ? 'UNIQUE' : intent.kind === 'freeze_asset_address' ? 'FREEZE' : 'TRANSFER';
   const expiredAt = new Date(decision.expiresAtMs).toISOString();
   return [
     `⌛ Hold expired — RVN agent intent`,

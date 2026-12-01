@@ -10,6 +10,9 @@ const norm = (s: string) => s.trim().toLowerCase();
  * supply, so they share the same policy dimensions: per-op issue cap,
  * rolling 24h issue budget, and the issue approval threshold (with the
  * ISSUE_* reason codes). A unique asset always counts 1 against the budget.
+ * A freeze creates no supply and moves no funds, so it is evaluated like
+ * a transfer instead (transfer cap, transfer approval threshold, transfer
+ * quorum threshold) — its qty is fixed at 1.
  */
 export function createsSupply(kind: RvnIntent['kind']): boolean {
   return kind === 'issue_asset' || kind === 'reissue_asset' || kind === 'issue_subasset' || kind === 'issue_unique';
@@ -25,6 +28,12 @@ export function createsSupply(kind: RvnIntent['kind']): boolean {
  * match the pattern, there must be exactly one '#', and the tag — whose
  * on-chain charset is wider than root names — must be 1..30 chars of
  * letters, digits, '.', '_' or '-'.
+ * A freeze target is a restricted asset `$NAME` (the root may itself be a
+ * restricted sub-asset, e.g. `$PARENT/CHILD`): exactly one leading `$`,
+ * then every slash-separated segment of the remainder must match the
+ * pattern. The `$` itself is never part of the pattern — the default
+ * pattern rejects it, so an operator must opt in with a pattern like
+ * `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW.
  */
 export function nameMatchesPattern(
   kind: RvnIntent['kind'],
@@ -32,6 +41,11 @@ export function nameMatchesPattern(
   pattern: string,
 ): boolean {
   const re = new RegExp(pattern);
+  if (kind === 'freeze_asset_address') {
+    if (!name.startsWith('$') || name.startsWith('$$')) return false;
+    const segments = name.slice(1).split('/');
+    return segments.length >= 1 && segments.every((s) => re.test(s));
+  }
   if (kind === 'issue_unique') {
     const parts = name.split('#');
     if (parts.length !== 2) return false;

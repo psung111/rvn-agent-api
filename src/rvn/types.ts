@@ -108,6 +108,24 @@ export interface RvnNode {
     ipfsHash?: string;
     fromAddress?: string;
   }): Promise<string>; // txid
+  /**
+   * Freeze an address for a restricted asset (v0.47.0): after this, the
+   * address can no longer send or receive that asset until it is
+   * unfrozen. `name` is the $-prefixed restricted asset, `address` the
+   * address to freeze. ravend's `freezeaddress` is a wallet RPC — only
+   * the wallet that owns the restricted asset can freeze an address for
+   * it — so on a real node this runs wallet-scoped like issue/transfer,
+   * and the miner fee comes from the wallet pool (`fromAddress` is
+   * ignored there, like on issue; the mock debits it, so check and
+   * execution agree per agent). Throws on an unknown or non-restricted
+   * asset, an already-frozen address, or insufficient RVN for the miner
+   * fee. Returns the txid.
+   */
+  freezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
   listAssets(pattern?: string): Promise<AssetInfo[]>;
   getAssetData(name: string): Promise<AssetInfo | null>;
   /**

@@ -205,6 +205,24 @@ export class RvnRpcClient implements RvnNode {
     return this.call<string>('issueunique', [root, [tag], opts.ipfsHash ?? '', opts.toAddress, '']);
   }
 
+  async freezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // freezeaddress "asset_name" "address" — a wallet RPC: only the
+    // wallet that owns the restricted asset can freeze an address for
+    // it, so this runs wallet-scoped like issue/transfer (no base:true).
+    // fromAddress is ignored here like on issue (see above): ravend pays
+    // the miner fee from the wallet pool, so on a real node the funding
+    // check — which requires the same RVN — is the enforcement point.
+    // NOTE: implemented against the documented RPC shape and not
+    // verified against a live ravend on this VM (no live node here) —
+    // the mock leg and the stubbed-fetch units in `pnpm test:freeze`
+    // are what the suite exercises.
+    return this.call<string>('freezeaddress', [opts.name, opts.address]);
+  }
+
   async listAssets(pattern = '*'): Promise<AssetInfo[]> {
     // listassets "( asset_name )" verbose — verbose=true returns per-asset objects.
     // The asset registry is chain-global, so this always uses the base

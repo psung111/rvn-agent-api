@@ -156,9 +156,10 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("28 tools built", len(tools) == 28, sorted(by_name))
+        check("29 tools built", len(tools) == 29, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
+               "freeze_asset_address",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
                "approve_intent", "deny_intent", "pending_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
@@ -343,6 +344,34 @@ def main():
         check("client sub-asset ALLOW", sub["decision"]["kind"] == "ALLOW", sub)
         unique = client.issue_unique("LCADAPTER#TAG001", DEST)
         check("client unique ALLOW", unique["decision"]["kind"] == "ALLOW", unique)
+
+        # Freeze (v0.47.0): the permissive preset's pattern rejects `$`,
+        # so the agent opts in with a pattern that permits one leading
+        # `$` before any freeze can ALLOW.
+        frz_policy = client.get_policy()
+        frz_policy["assetNamePattern"] = "^\\$?[A-Z0-9._]{3,30}$"
+        client.set_policy(frz_policy)
+        frz_issued = client.issue_asset("$LCFRZ", "100", own_address)
+        check("client issue restricted asset ALLOW",
+              frz_issued["decision"]["kind"] == "ALLOW", frz_issued)
+        frozen = client.freeze_asset_address("$LCFRZ", DEST)
+        check("client freeze ALLOW with txid",
+              frozen["decision"]["kind"] == "ALLOW" and bool(frozen.get("txid")), frozen)
+        try:
+            client.freeze_asset_address("$LCFRZ", DEST)
+            check("client second freeze raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second freeze raises 502 (already frozen)",
+                  err.status == 502 and "already frozen" in err.message, err)
+        tool_frozen = json.loads(by_name["freeze_asset_address"].invoke(
+            {"name": "$LCFRZ", "address": own_address}))
+        check("tool freeze ALLOW with txid",
+              tool_frozen["decision"]["kind"] == "ALLOW"
+              and bool(tool_frozen.get("txid")), tool_frozen)
+        frz_sim = client.simulate_intent("freeze", "$LCFRZ", "1", DEST)
+        check("client simulate op:freeze ALLOW with RVN funding",
+              frz_sim["decision"]["kind"] == "ALLOW"
+              and frz_sim.get("funding", {}).get("asset") == "RVN", frz_sim)
 
         audit = json.loads(by_name["get_audit"].invoke({}))
         check("audit chain valid at end", audit.get("chainValid") is True, audit)

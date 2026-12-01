@@ -97,6 +97,7 @@ function opLabel(intent: RvnIntent): string {
   if (intent.kind === 'reissue_asset') return 'REISSUE';
   if (intent.kind === 'issue_subasset') return 'SUBASSET';
   if (intent.kind === 'issue_unique') return 'UNIQUE';
+  if (intent.kind === 'freeze_asset_address') return 'FREEZE';
   return 'TRANSFER';
 }
 

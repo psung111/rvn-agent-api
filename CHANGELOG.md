@@ -1,4 +1,86 @@
 # Changelog
+## 2026-12-01 — v0.47.0 (Restricted-asset freeze, slice 1 — item partial)
+
+- Restricted-asset freeze: `POST /v1/assets/freeze` freezes an address
+  for a `$`-prefixed restricted asset, so a compromised address can no
+  longer send or receive that asset until it is unfrozen (the unfreeze
+  verb is the next slice). New `freeze_asset_address` intent kind,
+  evaluated exactly like a transfer — per-op transfer cap, transfer
+  approval threshold, transfer quorum threshold, destination
+  allowlist/blocked, per-kind rate-limit bucket — except the asset-name
+  pattern is applied to the name after the leading `$`: the default
+  pattern rejects `$`, so an operator must opt in with a pattern like
+  `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW. A freeze has no
+  quantity (qty fixed at 1, like a unique asset) and pays no issuance
+  fee: the funding check requires only the estimated miner fee (350 vB
+  at the node's fee rate), so a 0-RVN wallet is refused with
+  `INSUFFICIENT_RVN_BALANCE` on submit and in simulate. New
+  `freezeAddress` on the node seam — the mock enforces asset-exists +
+  restricted + not-already-frozen and debits the miner fee before any
+  state moves (a failed freeze charges nothing; frozen state is
+  chain-global), the real client calls ravend's `freezeaddress`
+  wallet-scoped like issue/transfer — and `simulate` accepts
+  `op: 'freeze'` (qty normalized to '1'). The mock accepts `$`-prefixed
+  names on issue as a stand-in for ravend's `issuerestrictedasset`
+  (no restricted-issuance route exists yet) and tracks restricted-ness
+  chain-globally. The miner-fee debit is now a shared check-then-debit
+  pair in the mock (`checkMinerFee` / `debitMinerFee`): the fee is
+  checked before any state moves and debited only once the op succeeds,
+  so a transfer that fails on its own balance still charges nothing —
+  transfer keeps its exact behavior and error text. Hold notifications
+  name the op FREEZE.
+- No new route or tool beyond the freeze itself: new
+  `freeze_asset_address` MCP tool and LangChain client method + tool
+  (29 tools now), keeping the "adapters cover every route" invariant,
+  and the OpenAPI spec gained the route plus `op: 'freeze'` and the new
+  intent kind (the drift test covers them). `initialize` now reports
+  server version 0.47.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and a new "Restricted assets — freeze" section.
+- New checks: `pnpm test:freeze` (`demo/freeze-test.ts`, 76 checks —
+  mock units incl. the exact 3,500 sat miner-fee debit and the 0-RVN
+  throw, a stubbed-fetch real-client unit proving `freezeaddress` is
+  called with `[asset, address]`, and booted-API integrations — ALLOW +
+  already-frozen 502 (surfaced at approval time for a held second
+  freeze), allowlist/threshold/blocked holds and deny, no-`$` and
+  unknown-asset paths, bad bodies, simulate zero-side-effect proofs,
+  the per-kind-bucket 429, and a 0-RVN API proving the funding DENY on
+  submit and in simulate), a new MCP smoke section (30), and
+  `pnpm test:langchain` (29 tools, client + tool freeze shape).
+  One real bug caught by the existing suites before landing: the first
+  version of the shared miner-fee helper debited the fee up front, so a
+  transfer that failed on its own balance was charged — the
+  per-address-asset and agent-wallets suites both failed on exactly one
+  check (3,500 sat) until the helper was split into check-then-debit.
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:freeze` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration. The real-node
+  `freezeaddress` path is implemented against the documented RPC shape
+  and is NOT verified against a live ravend (no live node here) — the
+  mock leg and the stubbed-fetch unit are what the suite exercises.
+- Remainder of the restricted-assets item: unfreeze (the mirror verb),
+  plus the qualifier/tag checks named in the item.
+
 ## 2026-11-30 — v0.46.0 (Prometheus-format metrics export, item complete)
 
 - Prometheus-format metrics export: `GET /v1/metrics` is JSON, so an
