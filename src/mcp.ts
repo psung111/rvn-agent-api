@@ -8,6 +8,7 @@
  *   - issue_subasset   -> POST /v1/assets/issue-subasset
  *   - issue_unique     -> POST /v1/assets/issue-unique
  *   - freeze_asset_address -> POST /v1/assets/freeze
+ *   - unfreeze_asset_address -> POST /v1/assets/unfreeze
  *   - reissue_asset    -> POST /v1/assets/reissue
  *   - transfer_asset   -> POST /v1/assets/transfer
  *   - simulate_intent  -> POST /v1/intents/simulate (dry run, no side effects)
@@ -168,6 +169,28 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'unfreeze_asset_address',
+    description:
+      'Unfreeze an address for a restricted Ravencoin asset through the policy engine ' +
+      '(POST /v1/assets/unfreeze) — the mirror of freeze_asset_address. After this the ' +
+      'address can send or receive that asset again. The name is a $-prefixed restricted asset (e.g. $MYCOIN). ' +
+      'Policy treats an unfreeze like a transfer — same per-op transfer cap, approval threshold, ' +
+      'and destination allowlist — with the asset-name pattern applied to the name after the $. ' +
+      'Fails on a non-restricted or unknown asset, or an address that is not currently frozen. Funding gate: ' +
+      'a policy ALLOW the wallet cannot fund (too little RVN for the estimated miner fee) is ' +
+      'refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Restricted asset name, e.g. $MYCOIN (must exist and be restricted)' },
+        address: { type: 'string', description: 'Address to unfreeze for this asset' },
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        qty: { type: 'string', description: 'Must be "1" when given (default 1 — an unfreeze has no quantity)' },
+      },
+      required: ['name', 'address'],
+    },
+  },
+  {
     name: 'reissue_asset',
     description:
       'Reissue additional supply of an existing reissuable Ravencoin asset through the policy engine ' +
@@ -221,7 +244,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'freeze', or 'transfer'" },
+        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', or 'transfer'" },
         agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
         assetName: { type: 'string', description: 'Asset name, e.g. MYCOIN (issue also accepts name)' },
         name: { type: 'string', description: 'Alias for assetName on issue' },
@@ -605,6 +628,20 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
     }
+    case 'unfreeze_asset_address': {
+      const { status, body } = await api('/v1/assets/unfreeze', {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: args.agentId ?? 'agent-1',
+          name: args.name,
+          address: args.address,
+          qty: args.qty,
+        }),
+      });
+      const b = body as { decision?: { kind?: string } };
+      const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
+    }
     case 'reissue_asset': {
       const { status, body } = await api('/v1/assets/reissue', {
         method: 'POST',
@@ -831,7 +868,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.47.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.48.0' },
       });
     }
     case 'notifications/initialized':

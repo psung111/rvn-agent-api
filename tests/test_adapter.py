@@ -156,10 +156,10 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("29 tools built", len(tools) == 29, sorted(by_name))
+        check("30 tools built", len(tools) == 30, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
-               "freeze_asset_address",
+               "freeze_asset_address", "unfreeze_asset_address",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
                "approve_intent", "deny_intent", "pending_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
@@ -372,6 +372,28 @@ def main():
         check("client simulate op:freeze ALLOW with RVN funding",
               frz_sim["decision"]["kind"] == "ALLOW"
               and frz_sim.get("funding", {}).get("asset") == "RVN", frz_sim)
+
+        # Unfreeze (v0.48.0): the mirror of freeze — DEST and own_address
+        # were both frozen above, so both unfreeze cleanly; a second
+        # unfreeze of the same address is a 502 ("not frozen").
+        unfrozen = client.unfreeze_asset_address("$LCFRZ", DEST)
+        check("client unfreeze ALLOW with txid",
+              unfrozen["decision"]["kind"] == "ALLOW" and bool(unfrozen.get("txid")), unfrozen)
+        try:
+            client.unfreeze_asset_address("$LCFRZ", DEST)
+            check("client second unfreeze raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second unfreeze raises 502 (not frozen)",
+                  err.status == 502 and "not frozen" in err.message, err)
+        tool_unfrozen = json.loads(by_name["unfreeze_asset_address"].invoke(
+            {"name": "$LCFRZ", "address": own_address}))
+        check("tool unfreeze ALLOW with txid",
+              tool_unfrozen["decision"]["kind"] == "ALLOW"
+              and bool(tool_unfrozen.get("txid")), tool_unfrozen)
+        unfrz_sim = client.simulate_intent("unfreeze", "$LCFRZ", "1", DEST)
+        check("client simulate op:unfreeze ALLOW with RVN funding",
+              unfrz_sim["decision"]["kind"] == "ALLOW"
+              and unfrz_sim.get("funding", {}).get("asset") == "RVN", unfrz_sim)
 
         audit = json.loads(by_name["get_audit"].invoke({}))
         check("audit chain valid at end", audit.get("chainValid") is True, audit)

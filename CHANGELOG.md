@@ -1,4 +1,80 @@
 # Changelog
+## 2026-12-02 — v0.48.0 (Restricted-asset unfreeze, slice 2 — item partial)
+
+- Restricted-asset unfreeze: `POST /v1/assets/unfreeze` unfreezes an
+  address for a `$`-prefixed restricted asset, so it can send or receive
+  that asset again — the mirror of the v0.47.0 freeze verb. New
+  `unfreeze_asset_address` intent kind, evaluated exactly like a freeze
+  (per-op transfer cap, transfer approval threshold, transfer quorum
+  threshold, destination allowlist/blocked, per-kind rate-limit bucket)
+  except the asset-name pattern is applied to the name after the leading
+  `$`: the default pattern rejects `$`, so an operator must opt in with
+  a pattern like `^\$?[A-Z0-9._]{3,30}$` before any unfreeze can ALLOW.
+  An unfreeze has no quantity (qty fixed at 1, like a freeze) and pays
+  no issuance fee: the funding check requires only the estimated miner
+  fee (350 vB at the node's fee rate), so a 0-RVN wallet is refused with
+  `INSUFFICIENT_RVN_BALANCE` on submit and in simulate. New
+  `unfreezeAddress` on the node seam — the mock enforces asset-exists +
+  restricted + currently-frozen and debits the miner fee before any
+  state moves (a failed unfreeze charges nothing and leaves the freeze
+  in place; frozen state is chain-global), the real client calls
+  ravend's `unfreezeaddress` wallet-scoped like freeze — and `simulate`
+  accepts `op: 'unfreeze'` (qty normalized to '1'). Hold notifications
+  name the op UNFREEZE.
+- No new route or tool beyond the unfreeze itself: new
+  `unfreeze_asset_address` MCP tool and LangChain client method + tool
+  (30 tools now), keeping the "adapters cover every route" invariant,
+  and the OpenAPI spec gained the route plus `op: 'unfreeze'` and the new
+  intent kind (the drift test covers them). `initialize` now reports
+  server version 0.48.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and the "Restricted assets" section now covers freeze/unfreeze.
+- New checks: `pnpm test:unfreeze` (`demo/unfreeze-test.ts`, 85 checks —
+  mock units incl. the exact 3,500 sat miner-fee debit and the 0-RVN
+  throw leaving the freeze in place, a stubbed-fetch real-client unit
+  proving `unfreezeaddress` is called with `[asset, address]`, and
+  booted-API integrations — ALLOW + not-frozen 502 (surfaced at
+  approval time for a held second unfreeze), allowlist/threshold/
+  blocked holds and deny, no-`$` and unknown-asset paths, bad bodies,
+  simulate zero-side-effect proofs, the per-kind-bucket 429, and a 0-RVN
+  API proving the funding DENY on submit and in simulate), a new MCP
+  smoke section (31), and `pnpm test:langchain` (30 tools, client +
+  tool unfreeze shape). Two version stragglers caught by the smoke test
+  and fixed in the same session: the mcp-smoke openapi/docs and
+  mcp-auth initialize expectations, all now 0.48.0. `pnpm demo`,
+  `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:unfreeze` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration. The real-node
+  `unfreezeaddress` path is implemented against the documented RPC shape
+  and is NOT verified against a live ravend (no live node here) — the
+  mock leg and the stubbed-fetch unit are what the suite exercises.
+  One harness note: the mcp-smoke run shares one API with the demo run,
+  so running the smoke suite twice against the same API exhausts the
+  shared smoke agent's rate-limit buckets — re-run against a fresh API
+  when the smoke suite reports 429s, no product code at fault.
+- Remainder of the restricted-assets item: the qualifier/tag checks
+  named in the item.
+
 ## 2026-12-01 — v0.47.0 (Restricted-asset freeze, slice 1 — item partial)
 
 - Restricted-asset freeze: `POST /v1/assets/freeze` freezes an address

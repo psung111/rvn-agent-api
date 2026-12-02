@@ -59,10 +59,11 @@ verifies clean.
 | POST | `/v1/assets/issue-subasset` | issue a sub-asset under an existing parent (policy-gated like an issue; name must contain `/`) |
 | POST | `/v1/assets/issue-unique` | issue a unique asset, `ROOT#TAG` (policy-gated like an issue; singleton — qty fixed at 1) |
 | POST | `/v1/assets/freeze` | freeze an address for a restricted asset, `$NAME` (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
+| POST | `/v1/assets/unfreeze` | unfreeze an address for a restricted asset, `$NAME` — the mirror of freeze (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/transfer` | transfer an asset (policy-gated) |
 | GET | `/v1/assets?pattern=` | list assets |
 | GET | `/v1/assets/:name` | asset details |
-| POST | `/v1/intents/simulate` | dry-run an issue/reissue/transfer/sub-asset/unique/freeze through policy — no side effects; balance-aware (a policy ALLOW the wallet cannot fund DENYs with `INSUFFICIENT_ASSET_BALANCE` / `INSUFFICIENT_RVN_BALANCE`, with a `funding` object carrying the requirement and the balance seen — the requirement includes the estimated miner fee; a freeze needs only the miner fee) |
+| POST | `/v1/intents/simulate` | dry-run an issue/reissue/transfer/sub-asset/unique/freeze/unfreeze through policy — no side effects; balance-aware (a policy ALLOW the wallet cannot fund DENYs with `INSUFFICIENT_ASSET_BALANCE` / `INSUFFICIENT_RVN_BALANCE`, with a `funding` object carrying the requirement and the balance seen — the requirement includes the estimated miner fee; a freeze or unfreeze needs only the miner fee) |
 | POST | `/v1/intents/:id/approve` | approve a held intent (body: optional `approver` label; a quorum hold returns 202 with `approvalsReceived`/`approvalsRequired` until N distinct approvers have approved, then executes; when the hold carries a roster (`quorumApprovers`, M identities) only roster members count — anyone else gets 403) |
 | POST | `/v1/intents/:id/deny` | deny a held intent (any single approver ends the hold) |
 | GET | `/v1/intents/pending` | intents awaiting approval |
@@ -160,13 +161,15 @@ with a 502. A hold that became unfundable while it waited is caught the
 same way at approval time: approving it returns 403 with the funding
 DENY, audited as a decision with `atApproval: true`, and the hold ends.
 
-## Restricted assets — freeze
+## Restricted assets — freeze / unfreeze
 
 `POST /v1/assets/freeze` freezes an address for a restricted asset
 (`$NAME`): afterwards the address can no longer send or receive that
-asset until it is unfrozen (the unfreeze verb is not exposed yet). The
-body is `{ name, address }` (`toAddress` accepted as an alias for
-`address`); a freeze has no quantity, so `qty` is fixed at 1. It is
+asset until it is unfrozen. `POST /v1/assets/unfreeze` is the mirror
+verb — same body (`{ name, address }`, `toAddress` accepted as an alias
+for `address`), same policy treatment, same miner-fee-only cost — and
+after it the address can send or receive that asset again. A freeze /
+unfreeze has no quantity, so `qty` is fixed at 1. It is
 policy-gated exactly like a transfer — per-op transfer cap, transfer
 approval threshold, destination allowlist and blocked list (the address
 being frozen is the intent's `destination`, so the allowlist gates read
@@ -178,9 +181,10 @@ is applied to the name after the leading `$`. The default pattern
 `^\$?[A-Z0-9._]{3,30}$`. The only cost is the estimated miner fee
 (350 vB at the node's fee rate): a policy ALLOW the wallet cannot fund
 is refused with `INSUFFICIENT_RVN_BALANCE` on submit and in simulate
-(`op: 'freeze'`), and the mock debits the same fee at execution, so
+(`op: 'freeze'` or `op: 'unfreeze'`), and the mock debits the same fee at execution, so
 check and execution agree. An unknown asset, a non-restricted asset, or
-an already-frozen address fails at the node with a 502. The mock accepts
+an already-frozen address fails at the node with a 502; an unfreeze of
+an address that is not currently frozen fails the same way. The mock accepts
 `$`-prefixed names on issue as a stand-in for ravend's
 `issuerestrictedasset` (the API has no restricted-issuance route yet);
 on a real node the `freezeaddress` RPC enforces restricted-ness itself.

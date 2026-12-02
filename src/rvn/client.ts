@@ -223,6 +223,21 @@ export class RvnRpcClient implements RvnNode {
     return this.call<string>('freezeaddress', [opts.name, opts.address]);
   }
 
+  async unfreezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // unfreezeaddress "asset_name" "address" — the mirror of
+    // freezeaddress, a wallet RPC with the same shape and the same
+    // wallet-scoped routing (no base:true). fromAddress is ignored
+    // here like on freeze (see above). NOTE: implemented against the
+    // documented RPC shape and not verified against a live ravend on
+    // this VM (no live node here) — the mock leg and the stubbed-fetch
+    // units in `pnpm test:unfreeze` are what the suite exercises.
+    return this.call<string>('unfreezeaddress', [opts.name, opts.address]);
+  }
+
   async listAssets(pattern = '*'): Promise<AssetInfo[]> {
     // listassets "( asset_name )" verbose — verbose=true returns per-asset objects.
     // The asset registry is chain-global, so this always uses the base

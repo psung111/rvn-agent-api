@@ -196,7 +196,7 @@ export class MockRvnNode implements RvnNode {
   }
 
   /** Estimated miner fee for an op at this mock's fee rate; 0 when the rate is unestimable — the check degrades to fee-only, so execution must too. */
-  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address'): bigint {
+  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address'): bigint {
     if (this.registry.feeRate === null) return 0n;
     return BigInt(estimateMinerFeeBaseUnits(kind, this.registry.feeRate.toString()));
   }
@@ -214,7 +214,7 @@ export class MockRvnNode implements RvnNode {
    * their previous behavior.
    */
   private checkMinerFee(
-    kind: 'transfer_asset' | 'freeze_asset_address',
+    kind: 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address',
     op: string,
     fromAddress?: string,
   ): { feeAddress: string; minerFee: bigint } {
@@ -474,6 +474,39 @@ export class MockRvnNode implements RvnNode {
   /** Whether an address is frozen for an asset — mock-only read for tests. */
   isAddressFrozen(assetName: string, address: string): boolean {
     return this.registry.frozenAddresses.get(assetName.toUpperCase())?.has(address) ?? false;
+  }
+
+  /**
+   * Unfreeze an address for a restricted asset (v0.48.0): the mirror of
+   * `freezeAddress` — after this the address can send or receive that
+   * asset again. The asset must exist and be restricted, and the address
+   * must currently be frozen; unfreezing a never-frozen address throws,
+   * like ravend. The miner fee is debited from the agent's wallet
+   * address when one is given (else the operator address) — checked
+   * before any state moves, so a failed unfreeze charges nothing.
+   */
+  async unfreezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.name.toUpperCase();
+    const asset = this.registry.assets.get(name);
+    if (!asset) throw new Error(`unknown asset ${name}`);
+    if (!this.registry.restrictedAssets.has(name)) {
+      throw new Error(`asset ${name} is not a restricted asset`);
+    }
+    if (!opts.address) throw new Error('address is required');
+    const frozen = this.registry.frozenAddresses.get(name);
+    if (!frozen?.has(opts.address)) {
+      throw new Error(`address ${opts.address} is not frozen for ${name}`);
+    }
+    const fee = this.checkMinerFee('unfreeze_asset_address', 'unfreeze', opts.fromAddress);
+    this.state.addresses.add(opts.address);
+    frozen.delete(opts.address);
+    this.debitMinerFee(fee.feeAddress, fee.minerFee);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
   }
 
   async reissueAsset(opts: {

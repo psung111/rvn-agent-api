@@ -38,6 +38,7 @@
     "test:metrics": "tsx demo/metrics-test.ts",
     "test:prometheus": "tsx demo/prometheus-test.ts",
     "test:freeze": "tsx demo/freeze-test.ts",
+    "test:unfreeze": "tsx demo/unfreeze-test.ts",
     "test:quorum": "tsx demo/quorum-test.ts",
     "test:auth": "tsx demo/auth-test.ts",
     "test:mcp-auth": "tsx demo/mcp-auth-test.ts",
@@ -59,5 +60,5 @@
     "registry:seed": "tsx src/registry/seed-cli.ts",
     "registry:index": "tsx src/registry/index-cli.ts"
   },
-  "version": "0.47.0"
+  "version": "0.48.0"
 }

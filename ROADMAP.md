@@ -1403,6 +1403,38 @@ and logs the result in CHANGELOG.md.
     suites still green. Remainder: unfreeze (slice 2) — the mirror verb
     (`unfreezeaddress`), same policy treatment, plus the qualifier/tag
     checks named in the item.
+  - [x] 2026-12-02 — v0.48.0 unfreeze (slice 2, item partial): new
+    `unfreeze_asset_address` intent kind, evaluated exactly like a
+    freeze (and therefore like a transfer — per-op transfer cap,
+    transfer approval threshold, transfer quorum threshold,
+    destination allowlist/blocked, per-kind `unfreeze_asset_address`
+    rate-limit bucket) with the asset-name pattern applied to the name
+    after the leading `$`, so the default pattern still denies every
+    unfreeze until the operator opts in. An unfreeze has no quantity
+    (qty fixed at 1, like a freeze) and pays no issuance fee: the
+    funding check requires only the estimated miner fee (350 vB at the
+    node's fee rate), so a 0-RVN wallet is refused with
+    `INSUFFICIENT_RVN_BALANCE` on submit and in simulate. New
+    `unfreezeAddress` on the node seam — the mock enforces asset-exists
+    + restricted + currently-frozen and debits the miner fee before any
+    state moves (a failed unfreeze charges nothing and leaves the freeze
+    in place; frozen state is chain-global), the real client calls
+    ravend's `unfreezeaddress` wallet-scoped like freeze — and
+    `simulate` accepts `op: 'unfreeze'` (qty normalized to '1'). Hold
+    notifications name the op UNFREEZE. Verified with new
+    `pnpm test:unfreeze` (`demo/unfreeze-test.ts`, 85 checks), a new MCP
+    smoke section (31), and `pnpm test:langchain` (30 tools, client +
+    tool unfreeze shape); demo, mcp-smoke, approvals,
+    telegram-callback, simulate, reissue, subasset, unique, presets,
+    anomaly, store, archive, migrations, partition, webhooks,
+    ratelimit, metrics, prometheus, quorum, auth, mcp-auth, openapi,
+    docs, hold-aging, policy-history, funding, funding-gate,
+    miner-fee, wallet, guardrail, wallets, per-address-assets,
+    agent-wallets, hold-expiry, registry, freeze, langchain suites
+    still green. Two version stragglers caught by the smoke test and
+    fixed in the same session: the mcp-smoke openapi/docs and mcp-auth
+    initialize expectations, all now 0.48.0. Remainder: the
+    qualifier/tag checks named in the item.
 - [ ] **Operator CLI** — operators still hand-roll curl against the
   API for the everyday jobs: list pending holds, approve/deny one,
   verify the audit chain, read/set a policy. Add a small `pnpm cli`

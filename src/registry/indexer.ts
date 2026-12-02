@@ -177,6 +177,7 @@ export function stubNodeFromAssets(assets: AssetInfo[], blocks = 3_100_000): Rvn
     issueSubAsset: async () => fail('issueSubAsset'),
     issueUniqueAsset: async () => fail('issueUniqueAsset'),
     freezeAddress: async () => fail('freezeAddress'),
+    unfreezeAddress: async () => fail('unfreezeAddress'),
     listAssets: async () => assets.map((a) => ({ ...a })),
     getAssetData: async (name: string) =>
       assets.find((a) => a.name.toUpperCase() === name.toUpperCase()) ?? null,

@@ -126,6 +126,19 @@ export interface RvnNode {
     address: string;
     fromAddress?: string;
   }): Promise<string>; // txid
+  /**
+   * Unfreeze an address for a restricted asset (v0.48.0): the mirror of
+   * `freezeAddress` — after this the address can send and receive that
+   * asset again. Same wallet-RPC shape (`unfreezeaddress`), same miner
+   * fee, same throws (unknown or non-restricted asset, an address that
+   * is not currently frozen, insufficient RVN for the miner fee).
+   * Returns the txid.
+   */
+  unfreezeAddress(opts: {
+    name: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
   listAssets(pattern?: string): Promise<AssetInfo[]>;
   getAssetData(name: string): Promise<AssetInfo | null>;
   /**

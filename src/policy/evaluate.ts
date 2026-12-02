@@ -12,7 +12,8 @@ const norm = (s: string) => s.trim().toLowerCase();
  * ISSUE_* reason codes). A unique asset always counts 1 against the budget.
  * A freeze creates no supply and moves no funds, so it is evaluated like
  * a transfer instead (transfer cap, transfer approval threshold, transfer
- * quorum threshold) — its qty is fixed at 1.
+ * quorum threshold) — its qty is fixed at 1. An unfreeze is the same:
+ * no supply, no funds moved, qty fixed at 1, evaluated like a transfer.
  */
 export function createsSupply(kind: RvnIntent['kind']): boolean {
   return kind === 'issue_asset' || kind === 'reissue_asset' || kind === 'issue_subasset' || kind === 'issue_unique';
@@ -33,7 +34,9 @@ export function createsSupply(kind: RvnIntent['kind']): boolean {
  * then every slash-separated segment of the remainder must match the
  * pattern. The `$` itself is never part of the pattern — the default
  * pattern rejects it, so an operator must opt in with a pattern like
- * `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW.
+ * `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW. An unfreeze
+ * target is checked exactly the same way — the same `$` rule, since an
+ * unfreeze only ever applies to a restricted asset.
  */
 export function nameMatchesPattern(
   kind: RvnIntent['kind'],
@@ -41,7 +44,7 @@ export function nameMatchesPattern(
   pattern: string,
 ): boolean {
   const re = new RegExp(pattern);
-  if (kind === 'freeze_asset_address') {
+  if (kind === 'freeze_asset_address' || kind === 'unfreeze_asset_address') {
     if (!name.startsWith('$') || name.startsWith('$$')) return false;
     const segments = name.slice(1).split('/');
     return segments.length >= 1 && segments.every((s) => re.test(s));

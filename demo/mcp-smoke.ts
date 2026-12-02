@@ -43,6 +43,8 @@
  *       the same counts as get_metrics, read-only
  *   30. freeze_asset_address via MCP (v0.47.0): freeze an address for a
  *       restricted asset, a second freeze errors, simulate op:'freeze'
+ *   31. unfreeze_asset_address via MCP (v0.48.0): unfreeze the address
+ *       frozen in section 30, a second unfreeze errors, simulate op:'unfreeze'
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -128,7 +130,7 @@ async function main(): Promise<void> {
   // 2. tools/list
   const list = await send('tools/list');
   const names: string[] = (list.result?.tools ?? []).map((t: any) => t.name);
-  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus', 'freeze_asset_address']) {
+  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus', 'freeze_asset_address', 'unfreeze_asset_address']) {
     check(`tools/list includes ${want}`, names.includes(want), names);
   }
 
@@ -484,7 +486,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.47.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.48.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -496,7 +498,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.47.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.48.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -628,6 +630,23 @@ async function main(): Promise<void> {
   check('simulate_intent supports op:freeze',
     fSim.ok && fSim.body.simulated === true && fSim.body.decision?.kind === 'ALLOW' &&
     fSim.body.funding?.asset === 'RVN', fSim.body);
+
+  // 31. unfreeze_asset_address via MCP (v0.48.0) — unfreeze the address
+  // frozen in section 30 through the policy engine; a second unfreeze
+  // of the same address errors, and simulate supports op:'unfreeze'.
+  // Reuses the section-30 agent (same $ pattern, same allowlisted wallet).
+  const uUnfreeze = await toolCall('unfreeze_asset_address', { agentId: fAgent, name: fAsset, address: fWallet });
+  check('unfreeze_asset_address via MCP is ALLOW with txid',
+    uUnfreeze.ok && uUnfreeze.body.decision?.kind === 'ALLOW' && !!uUnfreeze.body.txid, uUnfreeze.body);
+  const uAgain = await toolCall('unfreeze_asset_address', { agentId: fAgent, name: fAsset, address: fWallet });
+  check('second unfreeze of the same address surfaces an error',
+    !uAgain.ok && uAgain.body.error, uAgain.body);
+  const uSimUnfreeze = await toolCall('simulate_intent', {
+    op: 'unfreeze', agentId: fAgent, assetName: fAsset, destination: fWallet,
+  });
+  check('simulate_intent supports op:unfreeze',
+    uSimUnfreeze.ok && uSimUnfreeze.body.simulated === true && uSimUnfreeze.body.decision?.kind === 'ALLOW' &&
+    uSimUnfreeze.body.funding?.asset === 'RVN', uSimUnfreeze.body);
 
   child.kill();
   shuttingDown = true;

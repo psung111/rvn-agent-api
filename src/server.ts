@@ -523,6 +523,15 @@ async function main() {
         fromAddress,
       });
     }
+    if (intent.kind === 'unfreeze_asset_address') {
+      // An unfreeze has no quantity either: the destination IS the
+      // address being unfrozen for the restricted asset.
+      return walletNode.unfreezeAddress({
+        name: intent.assetName,
+        address: intent.destination,
+        fromAddress,
+      });
+    }
     return walletNode.transferAsset(intent.assetName, intent.qtyBaseUnits, intent.destination, fromAddress);
   };
 
@@ -1247,7 +1256,7 @@ async function main() {
   /**
    * Freeze an address for a restricted asset (v0.47.0): after this the
    * address can no longer send or receive that asset until it is
-   * unfrozen (the unfreeze verb is the next slice). Policy-gated exactly
+   * unfrozen. Policy-gated exactly
    * like a transfer (per-op transfer cap, transfer approval threshold,
    * destination allowlist) — the asset-name pattern is applied to the
    * name after the leading `$`, so the default pattern (which rejects
@@ -1280,6 +1289,45 @@ async function main() {
       id: randomUUID(),
       agentId: resolved.agentId,
       kind: 'freeze_asset_address',
+      assetName: name.toUpperCase(),
+      qtyBaseUnits: '1',
+      destination: address,
+      requestedAtMs: Date.now(),
+    };
+    return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
+  });
+
+  /**
+   * Unfreeze an address for a restricted asset (v0.48.0): the mirror of
+   * the freeze route — after this the address can send or receive that
+   * asset again. Policy-gated exactly like a freeze (and therefore like
+   * a transfer): the asset-name pattern is applied to the name after the
+   * leading `$`, the address is the intent's `destination` so the
+   * allowlist/blocked gates read it like a transfer's, and qty is fixed
+   * at 1. Unknown or non-restricted asset, or an address that is not
+   * currently frozen: 502, like freeze's already-frozen refusal.
+   */
+  app.post('/v1/assets/unfreeze', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const { name } = b;
+    const address =
+      typeof b.address === 'string' && b.address
+        ? b.address
+        : typeof b.toAddress === 'string' && b.toAddress
+          ? b.toAddress
+          : undefined;
+    if (typeof name !== 'string' || !name || !address) {
+      return reply.code(400).send({ error: 'name and address are required (toAddress accepted as an alias for address)' });
+    }
+    if (b.qty !== undefined && String(b.qty) !== '1') {
+      return reply.code(400).send({ error: 'unfreeze has no quantity — qty must be 1 when given (and defaults to 1)' });
+    }
+    const resolved = await resolveAgentId(req, b.agentId);
+    if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    const intent: RvnIntent = {
+      id: randomUUID(),
+      agentId: resolved.agentId,
+      kind: 'unfreeze_asset_address',
       assetName: name.toUpperCase(),
       qtyBaseUnits: '1',
       destination: address,
@@ -1440,28 +1488,29 @@ async function main() {
    * reported as-is — the funding check runs only on ALLOW — and a node
    * that cannot answer leaves the ALLOW untouched (`funded: null`).
    *
-   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze', agentId?,
+   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze'|'unfreeze', agentId?,
    *         assetName|name, qty, destination|toAddress }. Quantities are
    * base-unit decimal strings, like the rest of the API. Reissue,
    * sub-asset, and unique-asset issuance are simulated like an issue (same
    * caps/budget/thresholds); the node-level "asset exists" checks are not run.
    * For op:'unique' the qty is normalized to '1' when omitted or '1' (a
    * unique asset is a singleton); any other qty is a 400. For op:'freeze'
-   * the qty is normalized the same way (a freeze has no quantity) and the
-   * asset-name pattern is applied to the name after the leading `$`.
+   * and op:'unfreeze' the qty is normalized the same way (a freeze /
+   * unfreeze has no quantity) and the asset-name pattern is applied to
+   * the name after the leading `$`.
    */
   app.post('/v1/intents/simulate', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string>;
     const op = b.op;
-    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'freeze') {
-      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique' or 'freeze'" });
+    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'freeze' && op !== 'unfreeze') {
+      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze' or 'unfreeze'" });
     }
     const assetName = String(b.assetName ?? b.name ?? '').toUpperCase();
     const destination = String(b.destination ?? b.toAddress ?? '');
-    // Unique assets are singletons, and a freeze has no quantity: qty
-    // defaults to '1' for both; anything else is a 400.
-    const qty = op === 'unique' || op === 'freeze' ? (b.qty === undefined ? '1' : b.qty) : b.qty;
-    if ((op === 'unique' || op === 'freeze') && String(qty) !== '1') {
+    // Unique assets are singletons, and a freeze / unfreeze has no
+    // quantity: qty defaults to '1' for all three; anything else is a 400.
+    const qty = op === 'unique' || op === 'freeze' || op === 'unfreeze' ? (b.qty === undefined ? '1' : b.qty) : b.qty;
+    if ((op === 'unique' || op === 'freeze' || op === 'unfreeze') && String(qty) !== '1') {
       return reply.code(400).send({ error: `op '${op}' has a fixed qty of 1 — qty must be 1 when given (and defaults to 1)` });
     }
     if (!assetName || !qty || !destination) {
@@ -1485,6 +1534,7 @@ async function main() {
         : op === 'subasset' ? 'issue_subasset'
         : op === 'unique' ? 'issue_unique'
         : op === 'freeze' ? 'freeze_asset_address'
+        : op === 'unfreeze' ? 'unfreeze_asset_address'
         : 'transfer_asset',
       assetName,
       qtyBaseUnits: String(qty),
