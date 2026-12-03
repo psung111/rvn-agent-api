@@ -464,6 +464,31 @@ class RvnApiClient:
         agent = agent_id or self.agent_id
         return self._call("GET", f"/v1/wallet/address/{urllib.parse.quote(agent)}")
 
+    def list_tags_for_address(self, address: str) -> dict[str, Any]:
+        """List the qualifier tags an address holds (v0.49.0): the
+        ``#QUALIFIER`` tags assigned to the address, sorted, empty when
+        none. An address holding a tag is allowed to receive restricted
+        assets that require it, so this is the check a monitoring agent
+        runs before (or after) a restricted transfer. Read-only."""
+        return self._call("GET", f"/v1/assets/tags/{urllib.parse.quote(address)}")
+
+    def check_tag(self, address: str, qualifier: str) -> dict[str, Any]:
+        """Check whether an address holds one qualifier tag (v0.49.0):
+        the gate check for a restricted transfer — ``tagged`` is true
+        when the address holds the ``#QUALIFIER`` tag, false otherwise
+        (including an unknown address or qualifier). Qualifier names
+        are uppercased like asset names. Read-only."""
+        query = {"address": address, "qualifier": qualifier}
+        return self._call("GET", "/v1/assets/check-tag", query=query)
+
+    def list_addresses_for_tag(self, qualifier: str) -> dict[str, Any]:
+        """List the addresses holding one qualifier tag (v0.49.0):
+        sorted, empty when no address holds the tag. The qualifier-side
+        view of the tag assignments — who is allowed to receive a
+        restricted asset requiring this tag. Qualifier names are
+        uppercased like asset names. Read-only."""
+        return self._call("GET", "/v1/assets/addresses-for-tag", query={"qualifier": qualifier})
+
     def get_openapi(self) -> dict[str, Any]:
         """Read the API's OpenAPI 3.0.3 contract: every route, decision
         shape, reason code, and error status. Public — no key needed,

@@ -98,6 +98,14 @@ interface MockRegistry {
   assets: Map<string, AssetInfo>;
   restrictedAssets: Set<string>;
   frozenAddresses: Map<string, Set<string>>;
+  /**
+   * Qualifier tag assignments (v0.49.0): address -> the `#QUALIFIER`
+   * tags it holds. Chain-global like frozen state — assigning a tag is
+   * an on-chain transaction, visible from every wallet. Seeded in tests
+   * through the mock-only `addTag` / `removeTag` helpers until the API
+   * exposes the addtag / removetag verbs.
+   */
+  addressTags: Map<string, Set<string>>;
   blocks: number;
   feeRate: bigint | null;
   chain: string;
@@ -113,6 +121,7 @@ function newRegistry(): MockRegistry {
     assets: new Map(),
     restrictedAssets: new Set(),
     frozenAddresses: new Map(),
+    addressTags: new Map(),
     blocks: 3_100_000,
     feeRate: mockFeeRateFromEnv(),
     chain: mockChainFromEnv(),
@@ -474,6 +483,54 @@ export class MockRvnNode implements RvnNode {
   /** Whether an address is frozen for an asset — mock-only read for tests. */
   isAddressFrozen(assetName: string, address: string): boolean {
     return this.registry.frozenAddresses.get(assetName.toUpperCase())?.has(address) ?? false;
+  }
+
+  /**
+   * Qualifier tag checks (v0.49.0): read-only views over the
+   * chain-global tag assignments — the mock half of ravend's
+   * `listtagsforaddress` / `checktag` / `listaddressesfortag`. Lists
+   * are sorted so the API's responses are deterministic; an unknown
+   * address holds no tags and an unknown qualifier tags no address.
+   * Qualifier names are uppercased like asset names.
+   */
+  async listTagsForAddress(address: string): Promise<string[]> {
+    return [...(this.registry.addressTags.get(address) ?? [])].sort();
+  }
+
+  async checkTag(qualifier: string, address: string): Promise<boolean> {
+    return this.registry.addressTags.get(address)?.has(qualifier.toUpperCase()) ?? false;
+  }
+
+  async listAddressesForTag(qualifier: string): Promise<string[]> {
+    const name = qualifier.toUpperCase();
+    const out: string[] = [];
+    for (const [address, tags] of this.registry.addressTags) {
+      if (tags.has(name)) out.push(address);
+    }
+    return out.sort();
+  }
+
+  /**
+   * Seed tag state (mock-only, v0.49.0): assign / remove a qualifier
+   * tag for an address, standing in for ravend's `addtag` /
+   * `removetag` until the API exposes those verbs as policy-gated
+   * intents. Tests use these to set up the state the tag-check reads
+   * assert on; they move no funds and charge no fee. Removing a tag
+   * the address does not hold is a no-op, like a no-op delete.
+   */
+  addTag(qualifier: string, address: string): void {
+    if (!qualifier || !address) throw new Error('qualifier and address are required');
+    const name = qualifier.toUpperCase();
+    let tags = this.registry.addressTags.get(address);
+    if (!tags) {
+      tags = new Set();
+      this.registry.addressTags.set(address, tags);
+    }
+    tags.add(name);
+  }
+
+  removeTag(qualifier: string, address: string): void {
+    this.registry.addressTags.get(address)?.delete(qualifier.toUpperCase());
   }
 
   /**

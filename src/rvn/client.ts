@@ -238,6 +238,32 @@ export class RvnRpcClient implements RvnNode {
     return this.call<string>('unfreezeaddress', [opts.name, opts.address]);
   }
 
+  /**
+   * Qualifier tag checks (v0.49.0): read-only views over the
+   * chain-global tag assignments — ravend's `listtagsforaddress` /
+   * `checktag` / `listaddressesfortag`. Tag state lives on-chain, not
+   * in a wallet, so these always read the base URL even on a
+   * wallet-scoped client, like the asset registry. A null list from
+   * the node reads as "no tags" rather than an error. NOTE: implemented
+   * against the documented RPC shapes and not verified against a live
+   * ravend on this VM (no live node here) — the mock leg and the
+   * stubbed-fetch units in `pnpm test:tag-check` are what the suite
+   * exercises.
+   */
+  async listTagsForAddress(address: string): Promise<string[]> {
+    const raw = await this.call<string[] | null>('listtagsforaddress', [address], { base: true });
+    return [...(raw ?? [])].sort();
+  }
+
+  async checkTag(qualifier: string, address: string): Promise<boolean> {
+    return this.call<boolean>('checktag', [qualifier.toUpperCase(), address], { base: true });
+  }
+
+  async listAddressesForTag(qualifier: string): Promise<string[]> {
+    const raw = await this.call<string[] | null>('listaddressesfortag', [qualifier.toUpperCase()], { base: true });
+    return [...(raw ?? [])].sort();
+  }
+
   async listAssets(pattern = '*'): Promise<AssetInfo[]> {
     // listassets "( asset_name )" verbose — verbose=true returns per-asset objects.
     // The asset registry is chain-global, so this always uses the base

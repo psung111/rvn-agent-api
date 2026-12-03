@@ -26,6 +26,10 @@
  *   - get_metrics      -> GET  /v1/metrics
  *   - get_metrics_prometheus -> GET /v1/metrics/prometheus (Prometheus exposition text)
  *   - get_wallet_balances -> GET /v1/wallet/balances
+ *   - get_wallet_address -> GET /v1/wallet/address/:agentId
+ *   - list_tags_for_address -> GET /v1/assets/tags/:address
+ *   - check_tag -> GET /v1/assets/check-tag
+ *   - list_addresses_for_tag -> GET /v1/assets/addresses-for-tag
  *   - archive_audit    -> POST /v1/audit/archive
  *   - get_openapi      -> GET  /v1/openapi.json (the machine-readable contract)
  *   - get_docs         -> GET  /v1/docs (the human-readable docs page, HTML)
@@ -478,6 +482,53 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'list_tags_for_address',
+    description:
+      'List the qualifier tags an address holds (GET /v1/assets/tags/:address, v0.49.0): the ' +
+      '`#QUALIFIER` tags assigned to the address, sorted, empty when none. An address holding ' +
+      'a tag is allowed to receive restricted assets that require it, so this is the check a ' +
+      'monitoring agent runs before (or after) a restricted transfer. Read-only — polling it ' +
+      'writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string', description: 'Address whose qualifier tags to list' },
+      },
+      required: ['address'],
+    },
+  },
+  {
+    name: 'check_tag',
+    description:
+      'Check whether an address holds one qualifier tag (GET /v1/assets/check-tag, v0.49.0): ' +
+      'the gate check for a restricted transfer — true when the address holds the `#QUALIFIER` ' +
+      'tag, false otherwise (including an unknown address or qualifier). Qualifier names are ' +
+      'uppercased like asset names. Read-only — polling it writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string', description: 'Address to check' },
+        qualifier: { type: 'string', description: 'Qualifier tag, e.g. #KYC' },
+      },
+      required: ['address', 'qualifier'],
+    },
+  },
+  {
+    name: 'list_addresses_for_tag',
+    description:
+      'List the addresses holding one qualifier tag (GET /v1/assets/addresses-for-tag, v0.49.0): ' +
+      'sorted, empty when no address holds the tag. The qualifier-side view of the tag ' +
+      'assignments — who is allowed to receive a restricted asset requiring this tag. ' +
+      'Qualifier names are uppercased like asset names. Read-only — polling it writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        qualifier: { type: 'string', description: 'Qualifier tag, e.g. #KYC' },
+      },
+      required: ['qualifier'],
+    },
+  },
+  {
     name: 'list_assets',
     description: 'List assets known to the node, optionally filtered by a glob pattern.',
     inputSchema: {
@@ -807,6 +858,31 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const { status, body } = await api(`/v1/wallet/address/${encodeURIComponent(agentId)}`);
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
     }
+    case 'list_tags_for_address': {
+      if (typeof args.address !== 'string' || !args.address) {
+        return textResult({ error: 'list_tags_for_address needs an address' }, true);
+      }
+      const { status, body } = await api(`/v1/assets/tags/${encodeURIComponent(args.address)}`);
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
+    case 'check_tag': {
+      if (typeof args.address !== 'string' || !args.address || typeof args.qualifier !== 'string' || !args.qualifier) {
+        return textResult({ error: 'check_tag needs an address and a qualifier' }, true);
+      }
+      const { status, body } = await api(
+        `/v1/assets/check-tag?address=${encodeURIComponent(args.address)}&qualifier=${encodeURIComponent(args.qualifier)}`,
+      );
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
+    case 'list_addresses_for_tag': {
+      if (typeof args.qualifier !== 'string' || !args.qualifier) {
+        return textResult({ error: 'list_addresses_for_tag needs a qualifier' }, true);
+      }
+      const { status, body } = await api(
+        `/v1/assets/addresses-for-tag?qualifier=${encodeURIComponent(args.qualifier)}`,
+      );
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
     case 'list_assets': {
       const pattern = typeof args.pattern === 'string' && args.pattern ? args.pattern : '*';
       const { status, body } = await api(`/v1/assets?pattern=${encodeURIComponent(pattern)}`);
@@ -868,7 +944,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.48.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.49.0' },
       });
     }
     case 'notifications/initialized':

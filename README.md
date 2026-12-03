@@ -60,6 +60,9 @@ verifies clean.
 | POST | `/v1/assets/issue-unique` | issue a unique asset, `ROOT#TAG` (policy-gated like an issue; singleton — qty fixed at 1) |
 | POST | `/v1/assets/freeze` | freeze an address for a restricted asset, `$NAME` (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/unfreeze` | unfreeze an address for a restricted asset, `$NAME` — the mirror of freeze (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
+| GET | `/v1/assets/tags/:address` | the `#QUALIFIER` tags an address holds (sorted, empty when none; read-only) |
+| GET | `/v1/assets/check-tag?address=&qualifier=` | whether an address holds one qualifier tag (read-only; the gate check for a restricted transfer) |
+| GET | `/v1/assets/addresses-for-tag?qualifier=` | the addresses holding one qualifier tag (sorted, empty when none; read-only) |
 | POST | `/v1/assets/transfer` | transfer an asset (policy-gated) |
 | GET | `/v1/assets?pattern=` | list assets |
 | GET | `/v1/assets/:name` | asset details |
@@ -190,6 +193,30 @@ an address that is not currently frozen fails the same way. The mock accepts
 on a real node the `freezeaddress` RPC enforces restricted-ness itself.
 Holds approve/deny through the normal path, with the same audit,
 webhook, and Telegram treatment as any other intent.
+
+## Qualifier tags — tag checks
+
+Ravencoin qualifier assets (`#NAME`, issued with
+`issuequalifierasset`) are assigned to addresses with `addtag` and
+removed with `removetag` — an address holding a tag is allowed to
+receive restricted assets that require it. The API exposes the check
+half of that flow as three read-only routes, so a monitoring agent can
+verify an address is tagged before (or after) a restricted transfer:
+`GET /v1/assets/tags/:address` lists the tags an address holds
+(sorted, empty when none), `GET
+/v1/assets/check-tag?address=&qualifier=` reports `tagged: true/false`
+for one qualifier (false for an unknown address or qualifier), and
+`GET /v1/assets/addresses-for-tag?qualifier=` lists the addresses
+holding a tag (sorted, empty when none). Qualifier names are
+uppercased like asset names. The reads write nothing — no intents, no
+audit entries — so polling them cannot change what the next submit
+sees; a node that cannot answer is a 502, like the balances read, and
+under auth a `read`-scope key suffices. The assignment verbs
+(`addtag` / `removetag`) are not exposed yet; on a real node the reads
+are ravend's `listtagsforaddress` / `checktag` /
+`listaddressesfortag`. The MCP server (`list_tags_for_address` /
+`check_tag` / `list_addresses_for_tag`) and the LangChain client expose
+the same reads.
 
 ## Wallet balances
 

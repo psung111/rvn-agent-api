@@ -1435,6 +1435,46 @@ and logs the result in CHANGELOG.md.
     fixed in the same session: the mcp-smoke openapi/docs and mcp-auth
     initialize expectations, all now 0.48.0. Remainder: the
     qualifier/tag checks named in the item.
+  - [x] 2026-12-03 — v0.49.0 qualifier tag checks (slice 3, item partial):
+    new `listTagsForAddress` / `checkTag` / `listAddressesForTag` on the
+    node seam — read-only views over the chain-global tag assignments
+    (ravend's `listtagsforaddress` / `checktag` / `listaddressesfortag`,
+    always on the base URL like the asset registry; a null list reads as
+    empty, never an error). The mock tracks tags per address
+    chain-globally and seeds them through mock-only `addTag` /
+    `removeTag` helpers (the assignment verbs are the next slice, so
+    the mock is the only way tags exist in tests); qualifier names are
+    uppercased like asset names. New `GET /v1/assets/tags/:address`
+    (the tags an address holds, sorted, empty when none), `GET
+    /v1/assets/check-tag?address=&qualifier=` (`tagged: true/false`,
+    false for unknown addresses/qualifiers), and `GET
+    /v1/assets/addresses-for-tag?qualifier=` (the addresses holding a
+    tag, sorted, empty when none) — read-only, no intents, no audit
+    entries, 400 on missing parameters, 502 when the node cannot
+    answer, `read`-scope under auth. New `list_tags_for_address` /
+    `check_tag` / `list_addresses_for_tag` MCP tools and LangChain
+    client methods + tools (33 tools now), keeping the "adapters cover
+    every route" invariant, and the OpenAPI spec gained the three
+    routes (the drift test covers them). `initialize` now reports
+    server version 0.49.0 (`src/mcp.ts`, `package.json`,
+    `langchain_rvn/pyproject.toml`); README route table gained the
+    rows and a new "Qualifier tags" section. Verified with new
+    `pnpm test:tag-check` (`demo/tag-check-test.ts`, 51 checks: mock
+    units incl. case-insensitive matching and per-address isolation,
+    stubbed-fetch real-client units proving the three RPC names and
+    parameters, and booted-API integrations — empty-state reads,
+    qualifier uppercasing, 400s incl. the static-route-wins-over-
+    `/v1/assets/:name` proof, read purity, and the auth-on leg), a new
+    MCP smoke section (32), and `pnpm test:langchain` (33 tools,
+    client + tool tag-check shape); demo, mcp-smoke, approvals,
+    telegram-callback, simulate, reissue, subasset, unique, presets,
+    anomaly, store, archive, migrations, partition, webhooks,
+    ratelimit, metrics, prometheus, quorum, auth, mcp-auth, openapi,
+    docs, hold-aging, policy-history, funding, funding-gate,
+    miner-fee, wallet, guardrail, wallets, per-address-assets,
+    agent-wallets, hold-expiry, registry, freeze, unfreeze, langchain
+    suites still green. Remainder: the addtag / removetag assignment
+    verbs as policy-gated intents.
 - [ ] **Operator CLI** — operators still hand-roll curl against the
   API for the everyday jobs: list pending holds, approve/deny one,
   verify the audit chain, read/set a policy. Add a small `pnpm cli`

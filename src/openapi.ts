@@ -48,7 +48,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.48.0',
+    version: '0.49.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -593,6 +593,129 @@ export const openApiDocument = {
           },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '404': { description: 'Unknown asset.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
+    '/v1/assets/tags/{address}': {
+      get: {
+        tags: ['Assets'],
+        summary: 'List the qualifier tags an address holds',
+        description:
+          'Read-only (v0.49.0): the `#QUALIFIER` tags assigned to the address, sorted, empty when ' +
+          'none. An address holding a tag is allowed to receive restricted assets that require it, ' +
+          'so this is the check a monitoring agent runs before (or after) a restricted transfer. ' +
+          'Polling it writes nothing. A node that cannot answer is a 502.',
+        parameters: [
+          {
+            name: 'address',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'The address and its qualifier tags.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['address', 'tags'],
+                  properties: {
+                    address: { type: 'string' },
+                    tags: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+              },
+            },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
+    '/v1/assets/check-tag': {
+      get: {
+        tags: ['Assets'],
+        summary: 'Check whether an address holds a qualifier tag',
+        description:
+          'Read-only (v0.49.0): the gate check for a restricted transfer — `tagged` is true when ' +
+          'the address holds the `#QUALIFIER` tag, false otherwise (including an unknown address ' +
+          'or qualifier). Qualifier names are uppercased like asset names. Polling it writes ' +
+          'nothing. A node that cannot answer is a 502.',
+        parameters: [
+          {
+            name: 'address',
+            in: 'query',
+            required: true,
+            schema: { type: 'string' },
+          },
+          {
+            name: 'qualifier',
+            in: 'query',
+            required: true,
+            schema: { type: 'string', description: 'Qualifier tag, e.g. #KYC.' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'The address, the qualifier, and whether it holds the tag.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['address', 'qualifier', 'tagged'],
+                  properties: {
+                    address: { type: 'string' },
+                    qualifier: { type: 'string' },
+                    tagged: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
+    '/v1/assets/addresses-for-tag': {
+      get: {
+        tags: ['Assets'],
+        summary: 'List the addresses holding a qualifier tag',
+        description:
+          'Read-only (v0.49.0): the addresses holding the `#QUALIFIER` tag, sorted, empty when no ' +
+          'address holds it — the qualifier-side view of the tag assignments, i.e. who is allowed ' +
+          'to receive a restricted asset requiring this tag. Qualifier names are uppercased like ' +
+          'asset names. Polling it writes nothing. A node that cannot answer is a 502.',
+        parameters: [
+          {
+            name: 'qualifier',
+            in: 'query',
+            required: true,
+            schema: { type: 'string', description: 'Qualifier tag, e.g. #KYC.' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'The qualifier and the addresses holding it.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['qualifier', 'addresses'],
+                  properties: {
+                    qualifier: { type: 'string' },
+                    addresses: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '502': { $ref: '#/components/responses/NodeFailed' },
         },
       },
     },

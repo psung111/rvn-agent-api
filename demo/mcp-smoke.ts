@@ -45,6 +45,9 @@
  *       restricted asset, a second freeze errors, simulate op:'freeze'
  *   31. unfreeze_asset_address via MCP (v0.48.0): unfreeze the address
  *       frozen in section 30, a second unfreeze errors, simulate op:'unfreeze'
+ *   32. qualifier tag checks via MCP (v0.49.0): list_tags_for_address,
+ *       check_tag, and list_addresses_for_tag on a fresh address — all
+ *       empty / false, read-only, and present in tools/list
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -130,7 +133,7 @@ async function main(): Promise<void> {
   // 2. tools/list
   const list = await send('tools/list');
   const names: string[] = (list.result?.tools ?? []).map((t: any) => t.name);
-  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus', 'freeze_asset_address', 'unfreeze_asset_address']) {
+  for (const want of ['issue_asset', 'transfer_asset', 'list_assets', 'get_audit', 'archive_audit', 'get_openapi', 'get_docs', 'get_wallet_balances', 'get_wallet_address', 'get_metrics_prometheus', 'freeze_asset_address', 'unfreeze_asset_address', 'list_tags_for_address', 'check_tag', 'list_addresses_for_tag']) {
     check(`tools/list includes ${want}`, names.includes(want), names);
   }
 
@@ -486,7 +489,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.48.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.49.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -498,7 +501,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.48.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.49.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -647,6 +650,24 @@ async function main(): Promise<void> {
   check('simulate_intent supports op:unfreeze',
     uSimUnfreeze.ok && uSimUnfreeze.body.simulated === true && uSimUnfreeze.body.decision?.kind === 'ALLOW' &&
     uSimUnfreeze.body.funding?.asset === 'RVN', uSimUnfreeze.body);
+
+  // 32. qualifier tag checks via MCP (v0.49.0) — the three read tools on
+  // a fresh address: no tags assigned yet (the addtag verb is the next
+  // slice), so the lists are empty and the check is false; the reads are
+  // pure — they write nothing to the audit chain.
+  const tAddr = 'mtest1smoketag00000000000001';
+  const tList = await toolCall('list_tags_for_address', { address: tAddr });
+  check('list_tags_for_address via MCP returns the empty list',
+    tList.ok && tList.body.address === tAddr && Array.isArray(tList.body.tags) && tList.body.tags.length === 0, tList.body);
+  const tCheck = await toolCall('check_tag', { address: tAddr, qualifier: '#KYC' });
+  check('check_tag via MCP returns tagged:false for a fresh address',
+    tCheck.ok && tCheck.body.address === tAddr && tCheck.body.qualifier === '#KYC' && tCheck.body.tagged === false, tCheck.body);
+  const tHolders = await toolCall('list_addresses_for_tag', { qualifier: '#KYC' });
+  check('list_addresses_for_tag via MCP returns the empty list',
+    tHolders.ok && tHolders.body.qualifier === '#KYC' && Array.isArray(tHolders.body.addresses) && tHolders.body.addresses.length === 0, tHolders.body);
+  const tMissing = await toolCall('check_tag', { address: tAddr });
+  check('check_tag without a qualifier surfaces an error',
+    !tMissing.ok && tMissing.body.error, tMissing.body);
 
   child.kill();
   shuttingDown = true;

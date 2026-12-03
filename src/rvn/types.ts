@@ -139,6 +139,28 @@ export interface RvnNode {
     address: string;
     fromAddress?: string;
   }): Promise<string>; // txid
+  /**
+   * Qualifier tag checks (v0.49.0): read-only views over the chain-global
+   * tag assignments. Ravencoin qualifier assets (`#NAME`, issued with
+   * `issuequalifierasset`) are assigned to addresses with `addtag` and
+   * removed with `removetag` — an address holding a tag is allowed to
+   * receive restricted assets that require it. These three reads are
+   * the check half of that flow; the assignment verbs (addtag /
+   * removetag) are a later slice, so the mock seeds tag state through
+   * its own `addTag` / `removeTag` helpers until then.
+   *
+   * `listTagsForAddress` is the tags an address holds (sorted, empty
+   * when none — ravend's `listtagsforaddress`); `checkTag` is whether
+   * the address holds one qualifier (`checktag`); `listAddressesForTag`
+   * is the addresses holding a qualifier (sorted, empty when none —
+   * `listaddressesfortag`). Tag state is chain-global, like the asset
+   * registry, so on a real node these always read the base URL, never
+   * a wallet-scoped endpoint. Qualifier names are uppercased like
+   * asset names everywhere they enter the API.
+   */
+  listTagsForAddress(address: string): Promise<string[]>;
+  checkTag(qualifier: string, address: string): Promise<boolean>;
+  listAddressesForTag(qualifier: string): Promise<string[]>;
   listAssets(pattern?: string): Promise<AssetInfo[]>;
   getAssetData(name: string): Promise<AssetInfo | null>;
   /**

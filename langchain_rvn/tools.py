@@ -397,6 +397,42 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def list_tags_for_address(address: str) -> str:
+        """List the qualifier tags an address holds (v0.49.0): the
+        ``#QUALIFIER`` tags assigned to the address, sorted, empty when
+        none. An address holding a tag is allowed to receive restricted
+        assets that require it, so this is the check a monitoring agent
+        runs before (or after) a restricted transfer. Read-only."""
+        try:
+            return _dump(client.list_tags_for_address(address))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
+    def check_tag(address: str, qualifier: str) -> str:
+        """Check whether an address holds one qualifier tag (v0.49.0):
+        the gate check for a restricted transfer — ``tagged`` is true
+        when the address holds the ``#QUALIFIER`` tag, false otherwise
+        (including an unknown address or qualifier). Qualifier names are
+        uppercased like asset names. Read-only."""
+        try:
+            return _dump(client.check_tag(address, qualifier))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
+    def list_addresses_for_tag(qualifier: str) -> str:
+        """List the addresses holding one qualifier tag (v0.49.0):
+        sorted, empty when no address holds the tag. The qualifier-side
+        view of the tag assignments — who is allowed to receive a
+        restricted asset requiring this tag. Qualifier names are
+        uppercased like asset names. Read-only."""
+        try:
+            return _dump(client.list_addresses_for_tag(qualifier))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def get_openapi() -> str:
         """Read the API's OpenAPI 3.0.3 contract: every route, decision
         shape, reason code, and error status the API can return. Use it to
@@ -476,6 +512,9 @@ def build_tools(client: RvnApiClient) -> list:
         get_metrics_prometheus,
         get_wallet_balances,
         get_wallet_address,
+        list_tags_for_address,
+        check_tag,
+        list_addresses_for_tag,
         get_openapi,
         get_docs,
         get_audit,

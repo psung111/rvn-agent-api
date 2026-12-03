@@ -156,7 +156,7 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("30 tools built", len(tools) == 30, sorted(by_name))
+        check("33 tools built", len(tools) == 33, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "freeze_asset_address", "unfreeze_asset_address",
@@ -167,6 +167,7 @@ def main():
                "get_anomaly_stats", "get_metrics", "get_metrics_prometheus",
                "get_wallet_balances",
                "get_wallet_address",
+               "list_tags_for_address", "check_tag", "list_addresses_for_tag",
                "get_openapi", "get_docs", "get_audit",
                "archive_audit", "create_wallet"} == set(by_name))
         stats = client.get_ratelimit()
@@ -394,6 +395,33 @@ def main():
         check("client simulate op:unfreeze ALLOW with RVN funding",
               unfrz_sim["decision"]["kind"] == "ALLOW"
               and unfrz_sim.get("funding", {}).get("asset") == "RVN", unfrz_sim)
+
+        # Tag checks (v0.49.0): no tags are assigned anywhere yet (the
+        # addtag verb is the next slice), so the reads answer empty /
+        # false — client + tool shapes on the live API, read-only.
+        tags = client.list_tags_for_address(DEST)
+        check("client list_tags_for_address: empty list for a fresh address",
+              tags.get("address") == DEST and tags.get("tags") == [], tags)
+        tag_check = client.check_tag(DEST, "#kyc")
+        check("client check_tag: tagged:false, qualifier uppercased",
+              tag_check.get("address") == DEST
+              and tag_check.get("qualifier") == "#KYC"
+              and tag_check.get("tagged") is False, tag_check)
+        holders = client.list_addresses_for_tag("#KYC")
+        check("client list_addresses_for_tag: empty list for an untagged qualifier",
+              holders.get("qualifier") == "#KYC" and holders.get("addresses") == [], holders)
+        tool_tags = json.loads(by_name["list_tags_for_address"].invoke({"address": DEST}))
+        check("tool list_tags_for_address: empty list",
+              tool_tags.get("address") == DEST and tool_tags.get("tags") == [], tool_tags)
+        tool_check = json.loads(by_name["check_tag"].invoke(
+            {"address": DEST, "qualifier": "#KYC"}))
+        check("tool check_tag: tagged:false",
+              tool_check.get("tagged") is False
+              and tool_check.get("qualifier") == "#KYC", tool_check)
+        tool_holders = json.loads(by_name["list_addresses_for_tag"].invoke(
+            {"qualifier": "#KYC"}))
+        check("tool list_addresses_for_tag: empty list",
+              tool_holders.get("addresses") == [], tool_holders)
 
         audit = json.loads(by_name["get_audit"].invoke({}))
         check("audit chain valid at end", audit.get("chainValid") is True, audit)

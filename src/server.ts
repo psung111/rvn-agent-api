@@ -1336,6 +1336,64 @@ async function main() {
     return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
   });
 
+  /**
+   * Qualifier tag checks (v0.49.0): read-only views over the
+   * chain-global tag assignments — which `#QUALIFIER` tags an address
+   * holds, whether it holds one, and which addresses hold one. An
+   * address holding a qualifier tag is allowed to receive restricted
+   * assets that require it, so these are the checks a monitoring agent
+   * runs before (or after) a restricted transfer. Read-only — the
+   * reads write nothing (no intents, no audit entries), so polling
+   * them cannot change what the next submit sees. A node that cannot
+   * answer is a 502, like the balances read. GETs, so a `read`-scope
+   * key suffices under auth. Qualifier names are uppercased like asset
+   * names; the assignment verbs (addtag / removetag) are a later slice.
+   */
+  app.get('/v1/assets/tags/:address', async (req, reply) => {
+    const { address } = req.params as { address: string };
+    if (!address) return reply.code(400).send({ error: 'address is required' });
+    try {
+      const tags = await node.listTagsForAddress(address);
+      return { address, tags };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.code(502).send({ error: `node tag read failed: ${message}` });
+    }
+  });
+
+  app.get('/v1/assets/check-tag', async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const address = typeof q.address === 'string' && q.address ? q.address : undefined;
+    const qualifier =
+      typeof q.qualifier === 'string' && q.qualifier ? q.qualifier.toUpperCase() : undefined;
+    if (!address || !qualifier) {
+      return reply.code(400).send({ error: 'address and qualifier query parameters are required' });
+    }
+    try {
+      const tagged = await node.checkTag(qualifier, address);
+      return { address, qualifier, tagged };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.code(502).send({ error: `node tag read failed: ${message}` });
+    }
+  });
+
+  app.get('/v1/assets/addresses-for-tag', async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const qualifier =
+      typeof q.qualifier === 'string' && q.qualifier ? q.qualifier.toUpperCase() : undefined;
+    if (!qualifier) {
+      return reply.code(400).send({ error: 'qualifier query parameter is required' });
+    }
+    try {
+      const addresses = await node.listAddressesForTag(qualifier);
+      return { qualifier, addresses };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.code(502).send({ error: `node tag read failed: ${message}` });
+    }
+  });
+
   app.post('/v1/assets/transfer', async (req, reply) => {
     const b = req.body as Record<string, string>;
     if (!b.assetName || !b.qty || !b.destination) {

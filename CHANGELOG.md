@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-03 — v0.49.0 (Qualifier tag checks, slice 3 — item partial)
+
+- Qualifier tag checks: the check half of ravend's qualifier/tag flow
+  is now exposed as read-only routes. New `listTagsForAddress` /
+  `checkTag` / `listAddressesForTag` on the node seam — the
+  chain-global tag assignments, via ravend's `listtagsforaddress` /
+  `checktag` / `listaddressesfortag` on the real client (always the
+  base URL, like the asset registry; a null list reads as empty, never
+  an error). The mock tracks tags per address chain-globally and seeds
+  them through mock-only `addTag` / `removeTag` helpers — the addtag /
+  removetag assignment verbs are the next slice, so the mock is the
+  only way tags exist in tests. Qualifier names are uppercased like
+  asset names. New `GET /v1/assets/tags/:address` (the `#QUALIFIER`
+  tags an address holds, sorted, empty when none), `GET
+  /v1/assets/check-tag?address=&qualifier=` (`tagged: true/false` —
+  false for unknown addresses or qualifiers, the gate check before a
+  restricted transfer), and `GET
+  /v1/assets/addresses-for-tag?qualifier=` (the addresses holding a
+  tag, sorted, empty when none). Read-only: no intents, no audit
+  entries, so polling cannot change what the next submit sees; 400 on
+  missing parameters, 502 when the node cannot answer, `read`-scope
+  under auth. The static tag routes win over `GET /v1/assets/:name`
+  (a bare `/v1/assets/check-tag` answers 400, not 404).
+- No new route or tool beyond the checks themselves: new
+  `list_tags_for_address` / `check_tag` / `list_addresses_for_tag` MCP
+  tools and LangChain client methods + tools (33 tools now), keeping
+  the "adapters cover every route" invariant, and the OpenAPI spec
+  gained the three routes (the drift test covers them). `initialize`
+  now reports server version 0.49.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the rows
+  and a new "Qualifier tags" section.
+- New checks: `pnpm test:tag-check` (`demo/tag-check-test.ts`, 51
+  checks — mock units incl. case-insensitive matching, per-address
+  isolation, and the seeding helpers; stubbed-fetch real-client units
+  proving the three RPC names and parameters; and booted-API
+  integrations — empty-state reads, qualifier uppercasing in the
+  responses, 400s incl. the static-route proof, read purity, and the
+  auth-on leg proving keyless 401 / read-only 200 / write-only 403 /
+  operator 200), a new MCP smoke section (32), and
+  `pnpm test:langchain` (33 tools, client + tool tag-check shape).
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:tag-check` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration. The real-node
+  `listtagsforaddress` / `checktag` / `listaddressesfortag` paths are
+  implemented against the documented RPC shapes and are NOT verified
+  against a live ravend (no live node here) — the mock leg and the
+  stubbed-fetch units are what the suite exercises. The booted-API
+  integration asserts empty-state reads only: the API has no addtag
+  route yet, so a booted mock holds no tags — the positive paths are
+  proven by the mock units and the stubbed-fetch units.
+- Remainder of the restricted-assets item: the addtag / removetag
+  assignment verbs as policy-gated intents.
+
 ## 2026-12-02 — v0.48.0 (Restricted-asset unfreeze, slice 2 — item partial)
 
 - Restricted-asset unfreeze: `POST /v1/assets/unfreeze` unfreezes an
