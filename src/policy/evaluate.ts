@@ -14,6 +14,9 @@ const norm = (s: string) => s.trim().toLowerCase();
  * a transfer instead (transfer cap, transfer approval threshold, transfer
  * quorum threshold) — its qty is fixed at 1. An unfreeze is the same:
  * no supply, no funds moved, qty fixed at 1, evaluated like a transfer.
+ * Assigning or removing a qualifier tag (add_tag / remove_tag, v0.50.0)
+ * is the same again: no supply, no funds moved, qty fixed at 1, evaluated
+ * like a transfer — the destination is the address being tagged.
  */
 export function createsSupply(kind: RvnIntent['kind']): boolean {
   return kind === 'issue_asset' || kind === 'reissue_asset' || kind === 'issue_subasset' || kind === 'issue_unique';
@@ -37,6 +40,12 @@ export function createsSupply(kind: RvnIntent['kind']): boolean {
  * `^\$?[A-Z0-9._]{3,30}$` before any freeze can ALLOW. An unfreeze
  * target is checked exactly the same way — the same `$` rule, since an
  * unfreeze only ever applies to a restricted asset.
+ * A tag assignment target is a qualifier `#NAME` (sub-qualifiers, e.g.
+ * `#PARENT/CHILD`, are slash-separated the same way): exactly one
+ * leading `#`, then every slash-separated segment of the remainder must
+ * match the pattern. The `#` itself is never part of the pattern — the
+ * default pattern rejects it, so an operator must opt in with a pattern
+ * like `^#?[A-Z0-9._]{3,30}$` before any addtag or removetag can ALLOW.
  */
 export function nameMatchesPattern(
   kind: RvnIntent['kind'],
@@ -46,6 +55,11 @@ export function nameMatchesPattern(
   const re = new RegExp(pattern);
   if (kind === 'freeze_asset_address' || kind === 'unfreeze_asset_address') {
     if (!name.startsWith('$') || name.startsWith('$$')) return false;
+    const segments = name.slice(1).split('/');
+    return segments.length >= 1 && segments.every((s) => re.test(s));
+  }
+  if (kind === 'add_tag' || kind === 'remove_tag') {
+    if (!name.startsWith('#') || name.startsWith('##')) return false;
     const segments = name.slice(1).split('/');
     return segments.length >= 1 && segments.every((s) => re.test(s));
   }

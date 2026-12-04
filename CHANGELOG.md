@@ -1,4 +1,92 @@
 # Changelog
+## 2026-12-04 — v0.50.0 (Qualifier tag assignment, slice 4 — item complete)
+
+- Qualifier tag assignment: the assignment half of ravend's
+  qualifier/tag flow is now exposed as policy-gated intents. New
+  `addTag` / `removeTag` on the node seam — the chain-global tag
+  assignments, via ravend's `addtag` / `removetag` on the real client
+  (wallet-scoped like freeze, since only the wallet that owns the
+  qualifier can assign its tags; a null list reads as empty on the
+  check half, never an error). The mock enforces qualifier shape
+  (exactly one leading `#`, non-empty segments), that an addtag target
+  does not already hold the tag, and that a removetag target currently
+  holds it, and debits the estimated miner fee (350 vB, 3,500 sat at
+  the default rate) only once the assignment has succeeded — a failed
+  call charges nothing and leaves the tag state untouched. The mock
+  does not enforce that the qualifier asset itself was issued (no
+  `issuequalifierasset` route exists yet), so any well-formed `#NAME`
+  counts as an existing qualifier there; on a real node ravend
+  enforces qualifier ownership itself. New `POST /v1/assets/add-tag`
+  and `POST /v1/assets/remove-tag` (`{ qualifier, address }`, with
+  `name` / `toAddress` accepted as aliases) and the `add_tag` /
+  `remove_tag` intent kinds, evaluated exactly like a freeze (per-op
+  transfer cap, transfer approval threshold, transfer quorum
+  threshold, destination allowlist/blocked, per-kind rate-limit
+  bucket) except the asset-name pattern is applied to the name after
+  the leading `#` — the default pattern rejects `#`, so an operator
+  must opt in with a pattern like `^#?[A-Z0-9._]{3,30}$` before any
+  assignment can ALLOW. A tag assignment has no quantity (qty fixed
+  at 1) and pays no issuance fee: the funding check requires only the
+  estimated miner fee, so a 0-RVN wallet is refused with
+  `INSUFFICIENT_RVN_BALANCE` on submit and in simulate. `simulate`
+  accepts `op: 'addtag'` / `op: 'removetag'` (qty normalized to '1').
+  Hold notifications name the op ADDTAG / REMOVETAG. The mock-only
+  tag-seeding helpers are renamed `seedTag` / `unseedTag`. One latent
+  bug fixed in passing: the Telegram resolve/expired messages labelled
+  an unfreeze hold "TRANSFER" (the notifier already said UNFREEZE);
+  both now name UNFREEZE, ADDTAG, and REMOVETAG.
+- No new route or tool beyond the assignment verbs themselves: new
+  `add_tag` / `remove_tag` MCP tools and LangChain client methods +
+  tools (35 tools now), keeping the "adapters cover every route"
+  invariant, and the OpenAPI spec gained the two routes plus the new
+  ops and intent kinds (the drift test covers them). `initialize`
+  now reports server version 0.50.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the rows
+  and the "Qualifier tags" section now covers assignment.
+- New checks: `pnpm test:tag-assign` (`demo/tag-assign-test.ts`, 117
+  checks — mock units incl. the exact 3,500 sat miner-fee debit on
+  both verbs, malformed-qualifier throws, and the 0-RVN throw leaving
+  tag state untouched; stubbed-fetch real-client units proving
+  `addtag` / `removetag` are called with `[QUALIFIER, address]`
+  uppercased; and booted-API integrations — ALLOW + already-has-tag /
+  does-not-have-tag 502s, allowlist/threshold/blocked holds and deny,
+  no-`#` and `##` paths, bad bodies, `name` / `toAddress` aliases,
+  simulate zero-side-effect proofs with the tag-check reads proving
+  nothing moved, the per-kind-bucket 429, and a 0-RVN API proving the
+  funding DENY on submit and in simulate for both verbs), a new MCP
+  smoke section (33), and `pnpm test:langchain` (35 tools, client +
+  tool tag-assign shape). `pnpm demo`, `pnpm mcp-smoke`,
+  `pnpm test:approvals`, `pnpm test:telegram-callback`,
+  `pnpm test:simulate`, `pnpm test:reissue`,
+  `pnpm test:subasset`, `pnpm test:unique`, `pnpm test:presets`,
+  `pnpm test:anomaly`, `pnpm test:store`, `pnpm test:archive`,
+  `pnpm test:migrations`, `pnpm test:partition`,
+  `pnpm test:webhooks`, `pnpm test:ratelimit`,
+  `pnpm test:metrics`, `pnpm test:prometheus`, `pnpm test:quorum`,
+  `pnpm test:auth`, `pnpm test:mcp-auth`, `pnpm test:openapi`,
+  `pnpm test:docs`, `pnpm test:hold-aging`,
+  `pnpm test:policy-history`, `pnpm test:funding`,
+  `pnpm test:funding-gate`, `pnpm test:miner-fee`,
+  `pnpm test:wallet`, `pnpm test:guardrail`,
+  `pnpm test:wallets`, `pnpm test:per-address-assets`,
+  `pnpm test:agent-wallets`, `pnpm test:hold-expiry`,
+  `pnpm test:registry`, `pnpm test:freeze`,
+  `pnpm test:unfreeze`, `pnpm test:tag-check`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:tag-assign` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration. The real-node
+  `addtag` / `removetag` paths are implemented against the documented
+  RPC shapes and are NOT verified against a live ravend (no live node
+  here) — the mock leg and the stubbed-fetch units are what the suite
+  exercises.
+- The restricted-assets item is complete; the next top item is the
+  operator CLI.
+
 ## 2026-12-03 — v0.49.0 (Qualifier tag checks, slice 3 — item partial)
 
 - Qualifier tag checks: the check half of ravend's qualifier/tag flow

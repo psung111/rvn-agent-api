@@ -532,6 +532,24 @@ async function main() {
         fromAddress,
       });
     }
+    if (intent.kind === 'add_tag') {
+      // A tag assignment has no quantity either: the assetName IS the
+      // qualifier and the destination IS the address being tagged.
+      return walletNode.addTag({
+        qualifier: intent.assetName,
+        address: intent.destination,
+        fromAddress,
+      });
+    }
+    if (intent.kind === 'remove_tag') {
+      // A tag removal has no quantity either: the assetName IS the
+      // qualifier and the destination IS the address losing the tag.
+      return walletNode.removeTag({
+        qualifier: intent.assetName,
+        address: intent.destination,
+        fromAddress,
+      });
+    }
     return walletNode.transferAsset(intent.assetName, intent.qtyBaseUnits, intent.destination, fromAddress);
   };
 
@@ -1337,6 +1355,96 @@ async function main() {
   });
 
   /**
+   * Assign a qualifier tag to an address (v0.50.0): after this the
+   * address holds the `#QUALIFIER` tag, so it can receive restricted
+   * assets that require it. Policy-gated exactly like a freeze (and
+   * therefore like a transfer): the asset-name pattern is applied to
+   * the name after the leading `#`, the address is the intent's
+   * `destination` so the allowlist/blocked gates read it like a
+   * transfer's, and qty is fixed at 1. Unknown or malformed qualifier,
+   * or an address that already holds the tag: 502, like freeze's
+   * already-frozen refusal.
+   */
+  app.post('/v1/assets/add-tag', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const qualifier =
+      typeof b.qualifier === 'string' && b.qualifier
+        ? b.qualifier
+        : typeof b.name === 'string' && b.name
+          ? b.name
+          : undefined;
+    const address =
+      typeof b.address === 'string' && b.address
+        ? b.address
+        : typeof b.toAddress === 'string' && b.toAddress
+          ? b.toAddress
+          : undefined;
+    if (typeof qualifier !== 'string' || !qualifier || !address) {
+      return reply.code(400).send({ error: 'qualifier and address are required (name accepted as an alias for qualifier, toAddress for address)' });
+    }
+    if (b.qty !== undefined && String(b.qty) !== '1') {
+      return reply.code(400).send({ error: 'addtag has no quantity — qty must be 1 when given (and defaults to 1)' });
+    }
+    const resolved = await resolveAgentId(req, b.agentId);
+    if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    const intent: RvnIntent = {
+      id: randomUUID(),
+      agentId: resolved.agentId,
+      kind: 'add_tag',
+      assetName: qualifier.toUpperCase(),
+      qtyBaseUnits: '1',
+      destination: address,
+      requestedAtMs: Date.now(),
+    };
+    return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
+  });
+
+  /**
+   * Remove a qualifier tag from an address (v0.50.0): the mirror of
+   * the add-tag route — after this the address no longer holds the
+   * `#QUALIFIER` tag. Policy-gated exactly like an addtag (and
+   * therefore like a transfer): the asset-name pattern is applied to
+   * the name after the leading `#`, the address is the intent's
+   * `destination` so the allowlist/blocked gates read it like a
+   * transfer's, and qty is fixed at 1. Unknown or malformed qualifier,
+   * or an address that does not currently hold the tag: 502, like
+   * unfreeze's not-frozen refusal.
+   */
+  app.post('/v1/assets/remove-tag', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const qualifier =
+      typeof b.qualifier === 'string' && b.qualifier
+        ? b.qualifier
+        : typeof b.name === 'string' && b.name
+          ? b.name
+          : undefined;
+    const address =
+      typeof b.address === 'string' && b.address
+        ? b.address
+        : typeof b.toAddress === 'string' && b.toAddress
+          ? b.toAddress
+          : undefined;
+    if (typeof qualifier !== 'string' || !qualifier || !address) {
+      return reply.code(400).send({ error: 'qualifier and address are required (name accepted as an alias for qualifier, toAddress for address)' });
+    }
+    if (b.qty !== undefined && String(b.qty) !== '1') {
+      return reply.code(400).send({ error: 'removetag has no quantity — qty must be 1 when given (and defaults to 1)' });
+    }
+    const resolved = await resolveAgentId(req, b.agentId);
+    if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    const intent: RvnIntent = {
+      id: randomUUID(),
+      agentId: resolved.agentId,
+      kind: 'remove_tag',
+      assetName: qualifier.toUpperCase(),
+      qtyBaseUnits: '1',
+      destination: address,
+      requestedAtMs: Date.now(),
+    };
+    return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
+  });
+
+  /**
    * Qualifier tag checks (v0.49.0): read-only views over the
    * chain-global tag assignments — which `#QUALIFIER` tags an address
    * holds, whether it holds one, and which addresses hold one. An
@@ -1347,7 +1455,8 @@ async function main() {
    * them cannot change what the next submit sees. A node that cannot
    * answer is a 502, like the balances read. GETs, so a `read`-scope
    * key suffices under auth. Qualifier names are uppercased like asset
-   * names; the assignment verbs (addtag / removetag) are a later slice.
+   * names; the assignment verbs (addtag / removetag) are the v0.50.0
+   * POST routes above.
    */
   app.get('/v1/assets/tags/:address', async (req, reply) => {
     const { address } = req.params as { address: string };
@@ -1546,29 +1655,31 @@ async function main() {
    * reported as-is — the funding check runs only on ALLOW — and a node
    * that cannot answer leaves the ALLOW untouched (`funded: null`).
    *
-   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze'|'unfreeze', agentId?,
+   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze'|'unfreeze'|'addtag'|'removetag', agentId?,
    *         assetName|name, qty, destination|toAddress }. Quantities are
    * base-unit decimal strings, like the rest of the API. Reissue,
    * sub-asset, and unique-asset issuance are simulated like an issue (same
    * caps/budget/thresholds); the node-level "asset exists" checks are not run.
    * For op:'unique' the qty is normalized to '1' when omitted or '1' (a
-   * unique asset is a singleton); any other qty is a 400. For op:'freeze'
-   * and op:'unfreeze' the qty is normalized the same way (a freeze /
-   * unfreeze has no quantity) and the asset-name pattern is applied to
-   * the name after the leading `$`.
+   * unique asset is a singleton); any other qty is a 400. For op:'freeze',
+   * op:'unfreeze', op:'addtag', and op:'removetag' the qty is normalized
+   * the same way (a freeze / unfreeze / tag assignment has no quantity)
+   * and the asset-name pattern is applied to the name after the leading
+   * `$` (freeze / unfreeze) or `#` (addtag / removetag).
    */
   app.post('/v1/intents/simulate', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string>;
     const op = b.op;
-    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'freeze' && op !== 'unfreeze') {
-      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze' or 'unfreeze'" });
+    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'freeze' && op !== 'unfreeze' && op !== 'addtag' && op !== 'removetag') {
+      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', 'addtag' or 'removetag'" });
     }
     const assetName = String(b.assetName ?? b.name ?? '').toUpperCase();
     const destination = String(b.destination ?? b.toAddress ?? '');
-    // Unique assets are singletons, and a freeze / unfreeze has no
-    // quantity: qty defaults to '1' for all three; anything else is a 400.
-    const qty = op === 'unique' || op === 'freeze' || op === 'unfreeze' ? (b.qty === undefined ? '1' : b.qty) : b.qty;
-    if ((op === 'unique' || op === 'freeze' || op === 'unfreeze') && String(qty) !== '1') {
+    // Unique assets are singletons, and a freeze / unfreeze / tag
+    // assignment has no quantity: qty defaults to '1' for all five;
+    // anything else is a 400.
+    const qty = op === 'unique' || op === 'freeze' || op === 'unfreeze' || op === 'addtag' || op === 'removetag' ? (b.qty === undefined ? '1' : b.qty) : b.qty;
+    if ((op === 'unique' || op === 'freeze' || op === 'unfreeze' || op === 'addtag' || op === 'removetag') && String(qty) !== '1') {
       return reply.code(400).send({ error: `op '${op}' has a fixed qty of 1 — qty must be 1 when given (and defaults to 1)` });
     }
     if (!assetName || !qty || !destination) {
@@ -1593,6 +1704,8 @@ async function main() {
         : op === 'unique' ? 'issue_unique'
         : op === 'freeze' ? 'freeze_asset_address'
         : op === 'unfreeze' ? 'unfreeze_asset_address'
+        : op === 'addtag' ? 'add_tag'
+        : op === 'removetag' ? 'remove_tag'
         : 'transfer_asset',
       assetName,
       qtyBaseUnits: String(qty),

@@ -48,6 +48,9 @@
  *   32. qualifier tag checks via MCP (v0.49.0): list_tags_for_address,
  *       check_tag, and list_addresses_for_tag on a fresh address — all
  *       empty / false, read-only, and present in tools/list
+ *   33. qualifier tag assignment via MCP (v0.50.0): add_tag assigns a
+ *       tag (a second add errors), remove_tag takes it away (a second
+ *       remove errors), simulate op:'addtag' / op:'removetag'
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -489,7 +492,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.49.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.50.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -501,7 +504,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.49.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.50.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -668,6 +671,52 @@ async function main(): Promise<void> {
   const tMissing = await toolCall('check_tag', { address: tAddr });
   check('check_tag without a qualifier surfaces an error',
     !tMissing.ok && tMissing.body.error, tMissing.body);
+
+  // 33. qualifier tag assignment via MCP (v0.50.0) — add_tag assigns a
+  // tag to an address through the policy engine (a second add of the
+  // same tag errors), remove_tag takes it away (a second remove
+  // errors), and simulate supports op:'addtag' / op:'removetag'. The
+  // tag-check reads from section 32 prove the state moved.
+  const gAgent = 'mcp-smoke-tag-assign';
+  const gWallet = (await toolCall('get_wallet_address', { agentId: gAgent })).body?.address as string;
+  check('tag-assign agent wallet address provisioned', typeof gWallet === 'string' && gWallet.length > 0, gWallet);
+  const gPolicy = await toolCall('get_policy', { agentId: gAgent });
+  const gSet = await toolCall('set_policy', {
+    agentId: gAgent,
+    policy: { ...gPolicy.body, agentId: gAgent, allowedDestinations: [gWallet], assetNamePattern: '^#?[A-Z0-9._]{3,30}$' },
+  });
+  check('set_policy for the tag-assign agent via MCP 200s',
+    gSet.ok && gSet.body.httpStatus === 200, gSet.body);
+  const gAdd = await toolCall('add_tag', { agentId: gAgent, qualifier: '#KYC', address: gWallet });
+  check('add_tag via MCP is ALLOW with txid',
+    gAdd.ok && gAdd.body.decision?.kind === 'ALLOW' && !!gAdd.body.txid, gAdd.body);
+  const gTagged = await toolCall('check_tag', { address: gWallet, qualifier: '#KYC' });
+  check('check_tag via MCP reports the tag after add_tag',
+    gTagged.ok && gTagged.body.tagged === true, gTagged.body);
+  const gAgain = await toolCall('add_tag', { agentId: gAgent, qualifier: '#KYC', address: gWallet });
+  check('second add_tag of the same tag surfaces an error',
+    !gAgain.ok && gAgain.body.error, gAgain.body);
+  const gSimAdd = await toolCall('simulate_intent', {
+    op: 'addtag', agentId: gAgent, assetName: '#KYC', destination: gWallet,
+  });
+  check('simulate_intent supports op:addtag',
+    gSimAdd.ok && gSimAdd.body.simulated === true && gSimAdd.body.decision?.kind === 'ALLOW' &&
+    gSimAdd.body.funding?.asset === 'RVN', gSimAdd.body);
+  const gRemove = await toolCall('remove_tag', { agentId: gAgent, qualifier: '#KYC', address: gWallet });
+  check('remove_tag via MCP is ALLOW with txid',
+    gRemove.ok && gRemove.body.decision?.kind === 'ALLOW' && !!gRemove.body.txid, gRemove.body);
+  const gUntagged = await toolCall('check_tag', { address: gWallet, qualifier: '#KYC' });
+  check('check_tag via MCP reports the tag gone after remove_tag',
+    gUntagged.ok && gUntagged.body.tagged === false, gUntagged.body);
+  const gAgainRm = await toolCall('remove_tag', { agentId: gAgent, qualifier: '#KYC', address: gWallet });
+  check('second remove_tag of the same tag surfaces an error',
+    !gAgainRm.ok && gAgainRm.body.error, gAgainRm.body);
+  const gSimRm = await toolCall('simulate_intent', {
+    op: 'removetag', agentId: gAgent, assetName: '#KYC', destination: gWallet,
+  });
+  check('simulate_intent supports op:removetag',
+    gSimRm.ok && gSimRm.body.simulated === true && gSimRm.body.decision?.kind === 'ALLOW' &&
+    gSimRm.body.funding?.asset === 'RVN', gSimRm.body);
 
   child.kill();
   shuttingDown = true;

@@ -156,6 +156,30 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def add_tag(qualifier: str, address: str) -> str:
+        """Assign a qualifier tag (#NAME) to an address, so it can receive
+        restricted assets that require it. Policy-gated like a transfer.
+        Funding gate: a policy ALLOW the wallet cannot fund (too little
+        RVN for the estimated miner fee) comes back as DENY with
+        INSUFFICIENT_RVN_BALANCE instead of executing."""
+        try:
+            return _dump(client.add_tag(qualifier, address))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
+    def remove_tag(qualifier: str, address: str) -> str:
+        """Remove a qualifier tag (#NAME) from an address, so it no longer
+        holds the tag. The mirror of add_tag; policy-gated like a
+        transfer. Funding gate: a policy ALLOW the wallet cannot fund
+        (too little RVN for the estimated miner fee) comes back as DENY
+        with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        try:
+            return _dump(client.remove_tag(qualifier, address))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def transfer_asset(asset_name: str, qty: str, destination: str) -> str:
         """Transfer an asset to a destination address, policy-gated. qty is
         a base-unit decimal string. Returns the intent and its decision.
@@ -193,7 +217,7 @@ def build_tools(client: RvnApiClient) -> list:
         decision it WOULD get (ALLOW / REQUIRE_APPROVAL / DENY with reason
         codes) — without persisting anything, recording spend, touching the
         audit chain, or executing. op is issue, transfer, reissue, subasset,
-        unique, freeze, or unfreeze. Balance-aware: a policy ALLOW the wallet cannot fund
+        unique, freeze, unfreeze, addtag, or removetag. Balance-aware: a policy ALLOW the wallet cannot fund
         comes back as DENY with INSUFFICIENT_ASSET_BALANCE /
         INSUFFICIENT_RVN_BALANCE and a funding object — the requirement
         includes the estimated miner fee (issuance fee plus miner fee for
@@ -493,6 +517,8 @@ def build_tools(client: RvnApiClient) -> list:
         issue_unique,
         freeze_asset_address,
         unfreeze_asset_address,
+        add_tag,
+        remove_tag,
         transfer_asset,
         list_assets,
         get_asset,

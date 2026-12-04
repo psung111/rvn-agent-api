@@ -99,6 +99,8 @@ function opLabel(intent: RvnIntent): string {
   if (intent.kind === 'issue_unique') return 'UNIQUE';
   if (intent.kind === 'freeze_asset_address') return 'FREEZE';
   if (intent.kind === 'unfreeze_asset_address') return 'UNFREEZE';
+  if (intent.kind === 'add_tag') return 'ADDTAG';
+  if (intent.kind === 'remove_tag') return 'REMOVETAG';
   return 'TRANSFER';
 }
 

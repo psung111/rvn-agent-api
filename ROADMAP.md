@@ -1352,7 +1352,7 @@ and logs the result in CHANGELOG.md.
     agent-wallets, hold-expiry, registry, langchain suites still green.
     The Prometheus-format metrics export item is complete; the next top
     item is restricted-asset freeze/unfreeze.
-- [ ] **Restricted assets: freeze/unfreeze** — ravend's restricted-asset
+- [x] **Restricted assets: freeze/unfreeze** — ravend's restricted-asset
   verbs (`freeze` / `unfreeze` an address, qualifier and tag checks)
   are not exposed anywhere in the API, so an agent managing a
   restricted asset cannot freeze a compromised address through the
@@ -1475,6 +1475,66 @@ and logs the result in CHANGELOG.md.
     agent-wallets, hold-expiry, registry, freeze, unfreeze, langchain
     suites still green. Remainder: the addtag / removetag assignment
     verbs as policy-gated intents.
+  - [x] 2026-12-04 — v0.50.0 qualifier tag assignment (slice 4, item complete):
+    new `add_tag` / `remove_tag` intent kinds, evaluated exactly like a
+    freeze (and therefore like a transfer — per-op transfer cap,
+    transfer approval threshold, transfer quorum threshold, destination
+    allowlist/blocked, per-kind rate-limit bucket) except the
+    asset-name pattern is applied to the name after the leading `#`:
+    the default pattern rejects `#`, so an operator must opt in with a
+    pattern like `^#?[A-Z0-9._]{3,30}$` before any assignment can
+    ALLOW. A tag assignment has no quantity (qty fixed at 1, like a
+    freeze) and pays no issuance fee: the funding check requires only
+    the estimated miner fee (350 vB at the node's fee rate), so a 0-RVN
+    wallet is refused with `INSUFFICIENT_RVN_BALANCE` on submit and in
+    simulate. New `addTag` / `removeTag` on the node seam — the mock
+    enforces qualifier shape (exactly one leading `#`, non-empty
+    segments), that an addtag target does not already hold the tag, and
+    that a removetag target currently holds it, and debits the miner
+    fee only once the assignment has succeeded (a failed call charges
+    nothing and leaves the tag state untouched; tags are chain-global);
+    the real client calls ravend's `addtag` / `removetag`
+    wallet-scoped like freeze, since only the wallet that owns the
+    qualifier can assign its tags. The mock does not enforce that the
+    qualifier asset itself was issued (no `issuequalifierasset` route
+    exists yet to create one), so any well-formed `#NAME` counts as an
+    existing qualifier there; on a real node ravend enforces qualifier
+    ownership itself. New `POST /v1/assets/add-tag` and
+    `POST /v1/assets/remove-tag` (`{ qualifier, address }`, `name` /
+    `toAddress` accepted as aliases, qty must be '1' when given) and
+    the `add_tag` / `remove_tag` MCP tools plus LangChain client
+    methods + tools (35 tools now), keeping the "adapters cover every
+    route" invariant, and the OpenAPI spec gained the routes plus
+    `op: 'addtag'` / `op: 'removetag'` and the new intent kinds (the
+    drift test covers them). `simulate` accepts `op: 'addtag'` /
+    `op: 'removetag'` (qty normalized to '1'). Hold notifications name
+    the op ADDTAG / REMOVETAG. The mock-only tag-seeding helpers are
+    renamed `seedTag` / `unseedTag` (the old `addTag` / `removeTag`
+    names are now the seam methods). One latent bug fixed in passing:
+    the Telegram resolve/expired messages labelled an unfreeze hold
+    "TRANSFER" (the notifier already said UNFREEZE); both now name
+    UNFREEZE, ADDTAG, and REMOVETAG. Verified with new
+    `pnpm test:tag-assign` (`demo/tag-assign-test.ts`, 117 checks —
+    mock units incl. the exact 3,500 sat miner-fee debit on both verbs
+    and the 0-RVN throw leaving tag state untouched, stubbed-fetch
+    real-client units proving `addtag` / `removetag` are called with
+    `[QUALIFIER, address]` uppercased, and booted-API integrations —
+    ALLOW + already-has-tag / does-not-have-tag 502s, allowlist /
+    threshold / blocked holds and deny, no-`#` and `##` paths, bad
+    bodies, `name` / `toAddress` aliases, simulate zero-side-effect
+    proofs with the tag-check reads proving nothing moved, the
+    per-kind-bucket 429, and a 0-RVN API proving the funding DENY on
+    submit and in simulate for both verbs), a new MCP smoke section
+    (33), and `pnpm test:langchain` (35 tools, client + tool tag
+    shapes); demo, mcp-smoke, approvals, telegram-callback, simulate,
+    reissue, subasset, unique, presets, anomaly, store, archive,
+    migrations, partition, webhooks, ratelimit, metrics, prometheus,
+    quorum, auth, mcp-auth, openapi, docs, hold-aging,
+    policy-history, funding, funding-gate, miner-fee, wallet,
+    guardrail, wallets, per-address-assets, agent-wallets,
+    hold-expiry, registry, freeze, unfreeze, tag-check, langchain
+    suites still green. The restricted-assets item is complete; the
+    next top item is the operator CLI.
 - [ ] **Operator CLI** — operators still hand-roll curl against the
   API for the everyday jobs: list pending holds, approve/deny one,
   verify the audit chain, read/set a policy. Add a small `pnpm cli`

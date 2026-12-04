@@ -156,10 +156,11 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("33 tools built", len(tools) == 33, sorted(by_name))
+        check("35 tools built", len(tools) == 35, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "freeze_asset_address", "unfreeze_asset_address",
+               "add_tag", "remove_tag",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
                "approve_intent", "deny_intent", "pending_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
@@ -348,9 +349,10 @@ def main():
 
         # Freeze (v0.47.0): the permissive preset's pattern rejects `$`,
         # so the agent opts in with a pattern that permits one leading
-        # `$` before any freeze can ALLOW.
+        # `$` (and `#`, for the v0.50.0 tag verbs below) before any
+        # freeze can ALLOW.
         frz_policy = client.get_policy()
-        frz_policy["assetNamePattern"] = "^\\$?[A-Z0-9._]{3,30}$"
+        frz_policy["assetNamePattern"] = "^[#\\$]?[A-Z0-9._]{3,30}$"
         client.set_policy(frz_policy)
         frz_issued = client.issue_asset("$LCFRZ", "100", own_address)
         check("client issue restricted asset ALLOW",
@@ -396,9 +398,49 @@ def main():
               unfrz_sim["decision"]["kind"] == "ALLOW"
               and unfrz_sim.get("funding", {}).get("asset") == "RVN", unfrz_sim)
 
-        # Tag checks (v0.49.0): no tags are assigned anywhere yet (the
-        # addtag verb is the next slice), so the reads answer empty /
-        # false — client + tool shapes on the live API, read-only.
+        # Tag assignment (v0.50.0): addtag / removetag through the
+        # policy engine — DEST gains #KYC, then loses it; a second
+        # add (or remove) of the same tag is a 502.
+        tagged = client.add_tag("#KYC", DEST)
+        check("client add_tag ALLOW with txid",
+              tagged["decision"]["kind"] == "ALLOW" and bool(tagged.get("txid")), tagged)
+        try:
+            client.add_tag("#KYC", DEST)
+            check("client second add_tag raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second add_tag raises 502 (already has tag)",
+                  err.status == 502 and "already has tag" in err.message, err)
+        tool_tagged = json.loads(by_name["add_tag"].invoke(
+            {"qualifier": "#KYC", "address": own_address}))
+        check("tool add_tag ALLOW with txid",
+              tool_tagged["decision"]["kind"] == "ALLOW"
+              and bool(tool_tagged.get("txid")), tool_tagged)
+        add_sim = client.simulate_intent("addtag", "#KYC", "1", DEST)
+        check("client simulate op:addtag ALLOW with RVN funding",
+              add_sim["decision"]["kind"] == "ALLOW"
+              and add_sim.get("funding", {}).get("asset") == "RVN", add_sim)
+        untagged = client.remove_tag("#KYC", DEST)
+        check("client remove_tag ALLOW with txid",
+              untagged["decision"]["kind"] == "ALLOW" and bool(untagged.get("txid")), untagged)
+        try:
+            client.remove_tag("#KYC", DEST)
+            check("client second remove_tag raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second remove_tag raises 502 (does not have tag)",
+                  err.status == 502 and "does not have tag" in err.message, err)
+        tool_untagged = json.loads(by_name["remove_tag"].invoke(
+            {"qualifier": "#KYC", "address": own_address}))
+        check("tool remove_tag ALLOW with txid",
+              tool_untagged["decision"]["kind"] == "ALLOW"
+              and bool(tool_untagged.get("txid")), tool_untagged)
+        rm_sim = client.simulate_intent("removetag", "#KYC", "1", DEST)
+        check("client simulate op:removetag ALLOW with RVN funding",
+              rm_sim["decision"]["kind"] == "ALLOW"
+              and rm_sim.get("funding", {}).get("asset") == "RVN", rm_sim)
+
+        # Tag checks (v0.49.0): #KYC was assigned to DEST and removed
+        # above, so the reads answer empty / false again — client +
+        # tool shapes on the live API, read-only.
         tags = client.list_tags_for_address(DEST)
         check("client list_tags_for_address: empty list for a fresh address",
               tags.get("address") == DEST and tags.get("tags") == [], tags)

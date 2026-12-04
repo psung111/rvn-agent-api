@@ -8,6 +8,8 @@
  *     the wallet to hold enough RVN for the issuance fee
  *   - a freeze (v0.47.0) / unfreeze (v0.48.0) needs no asset and pays no
  *     issuance fee — only enough RVN for the estimated miner fee
+ *   - a tag assignment (v0.50.0, addtag / removetag) is the same: no
+ *     asset, no issuance fee — only the estimated miner fee
  *
  * Since v0.41.0 the RVN legs read the submitting agent's own wallet
  * address (when the server resolved one) instead of the wallet-wide
@@ -77,6 +79,8 @@ export const ESTIMATED_TX_SIZE_VBYTES = {
   transfer_asset: 350,
   freeze_asset_address: 350,
   unfreeze_asset_address: 350,
+  add_tag: 350,
+  remove_tag: 350,
 } as const satisfies Record<RvnIntent['kind'], number>;
 
 /**
@@ -143,10 +147,12 @@ export function fundingRequirementFor(intent: RvnIntent): FundingRequirement {
       reasonCode: 'INSUFFICIENT_ASSET_BALANCE',
     };
   }
-  if (intent.kind === 'freeze_asset_address' || intent.kind === 'unfreeze_asset_address') {
-    // A freeze / unfreeze moves no funds and pays no issuance fee — the
-    // only cost is the miner fee, which checkFunding adds on top of this
-    // zero base (the RVN leg: required = 0 + estimated miner fee).
+  if (intent.kind === 'freeze_asset_address' || intent.kind === 'unfreeze_asset_address' ||
+      intent.kind === 'add_tag' || intent.kind === 'remove_tag') {
+    // A freeze / unfreeze / tag assignment moves no funds and pays no
+    // issuance fee — the only cost is the miner fee, which checkFunding
+    // adds on top of this zero base (the RVN leg: required = 0 +
+    // estimated miner fee).
     return {
       asset: 'RVN',
       requiredBaseUnits: '0',
@@ -243,7 +249,7 @@ export async function checkFunding(
   };
 
   if (requirement.asset === 'RVN') {
-    // Supply-creating op (or a freeze / unfreeze, whose base requirement is 0):
+    // Supply-creating op (or a freeze / unfreeze / tag assignment, whose base requirement is 0):
     // one RVN requirement — issuance fee + miner fee.
     // The balance is the agent's own wallet address when known (v0.41.0).
     const required =

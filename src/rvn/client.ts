@@ -264,6 +264,38 @@ export class RvnRpcClient implements RvnNode {
     return [...(raw ?? [])].sort();
   }
 
+  async addTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // addtag "qualifier" "address" — a wallet RPC: only the wallet that
+    // owns the qualifier asset can assign its tags, so this runs
+    // wallet-scoped like freezeaddress (no base:true). fromAddress is
+    // ignored here like on freeze: ravend pays the miner fee from the
+    // wallet pool, so on a real node the funding check — which requires
+    // the same RVN — is the enforcement point. NOTE: implemented against
+    // the documented RPC shape and not verified against a live ravend on
+    // this VM (no live node here) — the mock leg and the stubbed-fetch
+    // units in `pnpm test:tag-assign` are what the suite exercises.
+    return this.call<string>('addtag', [opts.qualifier.toUpperCase(), opts.address]);
+  }
+
+  async removeTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // removetag "qualifier" "address" — the mirror of addtag, a wallet
+    // RPC with the same shape and the same wallet-scoped routing (no
+    // base:true). fromAddress is ignored here like on addtag (see
+    // above). NOTE: implemented against the documented RPC shape and not
+    // verified against a live ravend on this VM (no live node here) —
+    // the mock leg and the stubbed-fetch units in `pnpm test:tag-assign`
+    // are what the suite exercises.
+    return this.call<string>('removetag', [opts.qualifier.toUpperCase(), opts.address]);
+  }
+
   async listAssets(pattern = '*'): Promise<AssetInfo[]> {
     // listassets "( asset_name )" verbose — verbose=true returns per-asset objects.
     // The asset registry is chain-global, so this always uses the base

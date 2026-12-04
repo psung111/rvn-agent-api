@@ -145,9 +145,9 @@ export interface RvnNode {
    * `issuequalifierasset`) are assigned to addresses with `addtag` and
    * removed with `removetag` — an address holding a tag is allowed to
    * receive restricted assets that require it. These three reads are
-   * the check half of that flow; the assignment verbs (addtag /
-   * removetag) are a later slice, so the mock seeds tag state through
-   * its own `addTag` / `removeTag` helpers until then.
+   * the check half of that flow; the assignment verbs are the v0.50.0
+   * slice (`addTag` / `removeTag` on this seam), and the mock seeds tag
+   * state through its own `seedTag` / `unseedTag` helpers in tests.
    *
    * `listTagsForAddress` is the tags an address holds (sorted, empty
    * when none — ravend's `listtagsforaddress`); `checkTag` is whether
@@ -161,6 +161,39 @@ export interface RvnNode {
   listTagsForAddress(address: string): Promise<string[]>;
   checkTag(qualifier: string, address: string): Promise<boolean>;
   listAddressesForTag(qualifier: string): Promise<string[]>;
+  /**
+   * Qualifier tag assignment (v0.50.0): the assignment half of the
+   * v0.49.0 tag flow — `addtag` assigns a `#QUALIFIER` tag to an
+   * address, `removetag` takes it away. Both are wallet RPCs on a real
+   * node (only the wallet that owns the qualifier asset can assign its
+   * tags), so they run wallet-scoped like freeze/unfreeze, and the
+   * miner fee comes from the wallet pool (`fromAddress` is ignored
+   * there, like on freeze; the mock debits it, so check and execution
+   * agree per agent). The mock enforces the on-chain shape (exactly
+   * one leading `#`, non-empty segments), that an addtag target does
+   * not already hold the tag, and that a removetag target currently
+   * holds it — throwing like ravend otherwise — and debits the
+   * estimated miner fee only once the assignment has succeeded, so a
+   * failed call charges nothing. The mock does not enforce that the
+   * qualifier asset itself was issued (the API has no
+   `issuequalifierasset` route yet to create one), so any well-formed
+   * `#NAME` counts as an existing qualifier there; on a real node
+   * ravend enforces ownership of the qualifier itself. Returns the
+   * txid. NOTE: implemented against the documented RPC shapes and not
+   * verified against a live ravend on this VM (no live node here) —
+   * the mock leg and the stubbed-fetch units in `pnpm test:tag-assign`
+   * are what the suite exercises.
+   */
+  addTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
+  removeTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
   listAssets(pattern?: string): Promise<AssetInfo[]>;
   getAssetData(name: string): Promise<AssetInfo | null>;
   /**

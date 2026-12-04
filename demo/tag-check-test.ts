@@ -19,14 +19,15 @@
  *     operator key 200 (GETs need the `read` scope)
  *   - the audit chain stays valid
  *
- * Plus mock-direct units (node seam + the mock-only addTag/removeTag
+ * Plus mock-direct units (node seam + the mock-only seedTag/unseedTag
  * seeding helpers) and stubbed-fetch units (real client sends
  * `listtagsforaddress` / `checktag` / `listaddressesfortag`).
  *
- * The booted API has no way to assign a tag yet — the addtag /
- * removetag verbs are the next slice — so the integration asserts the
- * empty-state reads, validation, auth, and purity; the positive paths
- * are proven by the mock units and the stubbed-fetch units.
+ * The booted API assigns tags through the v0.50.0 addtag / removetag
+ * routes — the positive assignment paths are covered by
+ * `pnpm test:tag-assign` — so this integration asserts the empty-state
+ * reads, validation, auth, and purity; the positive read paths are
+ * proven by the mock units and the stubbed-fetch units.
  *
  * Nothing touches the network: the API is localhost-only.
  */
@@ -104,7 +105,7 @@ async function main() {
   check('mock: fresh qualifier tags no addresses',
     JSON.stringify(await mock.listAddressesForTag('#KYC')) === '[]');
 
-  mock.addTag('#KYC', ADDR_A);
+  mock.seedTag('#KYC', ADDR_A);
   check('mock: address holds the tag after seeding',
     (await mock.checkTag('#KYC', ADDR_A)) === true);
   check('mock: listTagsForAddress returns the seeded tag',
@@ -113,14 +114,14 @@ async function main() {
     JSON.stringify(await mock.listAddressesForTag('#KYC')) === JSON.stringify([ADDR_A]));
 
   // Qualifier names are uppercased like asset names.
-  mock.addTag('#accredited', ADDR_A);
+  mock.seedTag('#accredited', ADDR_A);
   check('mock: lowercase qualifier is stored uppercased',
     JSON.stringify(await mock.listTagsForAddress(ADDR_A)) === JSON.stringify(['#ACCREDITED', '#KYC']));
   check('mock: checkTag matches case-insensitively',
     (await mock.checkTag('#kyc', ADDR_A)) === true &&
     (await mock.checkTag('#Accredited', ADDR_A)) === true);
 
-  mock.addTag('#KYC', ADDR_B);
+  mock.seedTag('#KYC', ADDR_B);
   check('mock: a second address can hold the same tag',
     (await mock.checkTag('#KYC', ADDR_B)) === true);
   check('mock: listAddressesForTag is sorted',
@@ -128,19 +129,19 @@ async function main() {
   check('mock: tags are per-address (B holds only #KYC)',
     JSON.stringify(await mock.listTagsForAddress(ADDR_B)) === JSON.stringify(['#KYC']));
 
-  mock.removeTag('#KYC', ADDR_A);
+  mock.unseedTag('#KYC', ADDR_A);
   check('mock: removed tag no longer checks',
     (await mock.checkTag('#KYC', ADDR_A)) === false);
   check('mock: listTagsForAddress drops the removed tag',
     JSON.stringify(await mock.listTagsForAddress(ADDR_A)) === JSON.stringify(['#ACCREDITED']));
   check('mock: listAddressesForTag drops the removed address',
     JSON.stringify(await mock.listAddressesForTag('#KYC')) === JSON.stringify([ADDR_B]));
-  mock.removeTag('#KYC', ADDR_A);
+  mock.unseedTag('#KYC', ADDR_A);
   check('mock: removing an absent tag is a no-op',
     JSON.stringify(await mock.listTagsForAddress(ADDR_A)) === JSON.stringify(['#ACCREDITED']));
   let seedErr = '';
   try {
-    mock.addTag('', ADDR_A);
+    mock.seedTag('', ADDR_A);
   } catch (err) {
     seedErr = err instanceof Error ? err.message : String(err);
   }

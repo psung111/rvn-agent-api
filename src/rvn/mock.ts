@@ -102,8 +102,9 @@ interface MockRegistry {
    * Qualifier tag assignments (v0.49.0): address -> the `#QUALIFIER`
    * tags it holds. Chain-global like frozen state — assigning a tag is
    * an on-chain transaction, visible from every wallet. Seeded in tests
-   * through the mock-only `addTag` / `removeTag` helpers until the API
-   * exposes the addtag / removetag verbs.
+   * through the mock-only `seedTag` / `unseedTag` helpers; the
+   * policy-gated `addTag` / `removeTag` seam methods (v0.50.0) write
+   * the same map through the node, with the miner fee.
    */
   addressTags: Map<string, Set<string>>;
   blocks: number;
@@ -205,7 +206,7 @@ export class MockRvnNode implements RvnNode {
   }
 
   /** Estimated miner fee for an op at this mock's fee rate; 0 when the rate is unestimable — the check degrades to fee-only, so execution must too. */
-  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address'): bigint {
+  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag'): bigint {
     if (this.registry.feeRate === null) return 0n;
     return BigInt(estimateMinerFeeBaseUnits(kind, this.registry.feeRate.toString()));
   }
@@ -223,7 +224,7 @@ export class MockRvnNode implements RvnNode {
    * their previous behavior.
    */
   private checkMinerFee(
-    kind: 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address',
+    kind: 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag',
     op: string,
     fromAddress?: string,
   ): { feeAddress: string; minerFee: bigint } {
@@ -511,14 +512,84 @@ export class MockRvnNode implements RvnNode {
   }
 
   /**
-   * Seed tag state (mock-only, v0.49.0): assign / remove a qualifier
-   * tag for an address, standing in for ravend's `addtag` /
-   * `removetag` until the API exposes those verbs as policy-gated
-   * intents. Tests use these to set up the state the tag-check reads
-   * assert on; they move no funds and charge no fee. Removing a tag
-   * the address does not hold is a no-op, like a no-op delete.
+   * Assign a qualifier tag to an address (v0.50.0): the mock half of
+   * ravend's `addtag` — after this the address holds the `#QUALIFIER`
+   * tag, so it can receive restricted assets that require it. The
+   * qualifier must be well-formed (exactly one leading `#`, non-empty
+   * segments) and the address must not already hold the tag, like
+   * ravend; the miner fee is debited from the agent's wallet address
+   * when one is given (else the operator address) — checked before
+   * any state moves, so a failed addtag charges nothing. Tag state is
+   * chain-global: every wallet view sees the same assignments. The
+   * mock does not enforce that the qualifier asset itself was issued
+   * (no `issuequalifierasset` route exists yet to create one), so any
+   * well-formed `#NAME` counts as an existing qualifier here; on a
+   * real node ravend enforces ownership of the qualifier itself.
    */
-  addTag(qualifier: string, address: string): void {
+  async addTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.qualifier?.toUpperCase() ?? '';
+    if (!name.startsWith('#') || name.startsWith('##') || name.slice(1).split('/').some((s) => s.length === 0)) {
+      throw new Error(`invalid qualifier name ${JSON.stringify(opts.qualifier)}`);
+    }
+    if (!opts.address) throw new Error('address is required');
+    const tags = this.registry.addressTags.get(opts.address);
+    if (tags?.has(name)) {
+      throw new Error(`address ${opts.address} already has tag ${name}`);
+    }
+    const fee = this.checkMinerFee('add_tag', 'addtag', opts.fromAddress);
+    this.state.addresses.add(opts.address);
+    let set = tags;
+    if (!set) {
+      set = new Set();
+      this.registry.addressTags.set(opts.address, set);
+    }
+    set.add(name);
+    this.debitMinerFee(fee.feeAddress, fee.minerFee);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
+  }
+
+  /**
+   * Remove a qualifier tag from an address (v0.50.0): the mirror of
+   * `addTag` — the mock half of ravend's `removetag`. The address must
+   * currently hold the tag, like ravend; the miner fee is debited the
+   * same way, checked before any state moves, so a failed removetag
+   * charges nothing and leaves the tag in place.
+   */
+  async removeTag(opts: {
+    qualifier: string;
+    address: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.qualifier?.toUpperCase() ?? '';
+    if (!name.startsWith('#') || name.startsWith('##') || name.slice(1).split('/').some((s) => s.length === 0)) {
+      throw new Error(`invalid qualifier name ${JSON.stringify(opts.qualifier)}`);
+    }
+    if (!opts.address) throw new Error('address is required');
+    const tags = this.registry.addressTags.get(opts.address);
+    if (!tags?.has(name)) {
+      throw new Error(`address ${opts.address} does not have tag ${name}`);
+    }
+    const fee = this.checkMinerFee('remove_tag', 'removetag', opts.fromAddress);
+    this.state.addresses.add(opts.address);
+    tags.delete(name);
+    this.debitMinerFee(fee.feeAddress, fee.minerFee);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
+  }
+
+  /**
+   * Seed tag state (mock-only, v0.49.0): assign / remove a qualifier
+   * tag for an address without a transaction — the state the tag-check
+   * reads assert on. Tests use these to set up state cheaply; they
+   * move no funds and charge no fee. Removing a tag the address does
+   * not hold is a no-op, like a no-op delete.
+   */
+  seedTag(qualifier: string, address: string): void {
     if (!qualifier || !address) throw new Error('qualifier and address are required');
     const name = qualifier.toUpperCase();
     let tags = this.registry.addressTags.get(address);
@@ -529,7 +600,7 @@ export class MockRvnNode implements RvnNode {
     tags.add(name);
   }
 
-  removeTag(qualifier: string, address: string): void {
+  unseedTag(qualifier: string, address: string): void {
     this.registry.addressTags.get(address)?.delete(qualifier.toUpperCase());
   }
 

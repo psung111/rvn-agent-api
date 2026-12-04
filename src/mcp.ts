@@ -9,6 +9,8 @@
  *   - issue_unique     -> POST /v1/assets/issue-unique
  *   - freeze_asset_address -> POST /v1/assets/freeze
  *   - unfreeze_asset_address -> POST /v1/assets/unfreeze
+ *   - add_tag              -> POST /v1/assets/add-tag
+ *   - remove_tag           -> POST /v1/assets/remove-tag
  *   - reissue_asset    -> POST /v1/assets/reissue
  *   - transfer_asset   -> POST /v1/assets/transfer
  *   - simulate_intent  -> POST /v1/intents/simulate (dry run, no side effects)
@@ -195,6 +197,54 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'add_tag',
+    description:
+      'Assign a qualifier tag to an address through the policy engine ' +
+      '(POST /v1/assets/add-tag). After this the address holds the #QUALIFIER tag, so it can ' +
+      'receive restricted assets that require it. The qualifier is a #-prefixed name (e.g. #KYC). ' +
+      'Policy treats a tag assignment like a transfer — same per-op transfer cap, approval threshold, ' +
+      'and destination allowlist — with the asset-name pattern applied to the name after the #. ' +
+      'Fails on a malformed qualifier, or an address that already holds the tag. Funding gate: ' +
+      'a policy ALLOW the wallet cannot fund (too little RVN for the estimated miner fee) is ' +
+      'refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        qualifier: { type: 'string', description: 'Qualifier name, e.g. #KYC' },
+        name: { type: 'string', description: 'Alias for qualifier' },
+        address: { type: 'string', description: 'Address to assign the tag to' },
+        toAddress: { type: 'string', description: 'Alias for address' },
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        qty: { type: 'string', description: 'Must be "1" when given (default 1 — a tag assignment has no quantity)' },
+      },
+      required: ['qualifier', 'address'],
+    },
+  },
+  {
+    name: 'remove_tag',
+    description:
+      'Remove a qualifier tag from an address through the policy engine ' +
+      '(POST /v1/assets/remove-tag) — the mirror of add_tag. After this the address no longer ' +
+      'holds the #QUALIFIER tag. The qualifier is a #-prefixed name (e.g. #KYC). ' +
+      'Policy treats a tag removal like a transfer — same per-op transfer cap, approval threshold, ' +
+      'and destination allowlist — with the asset-name pattern applied to the name after the #. ' +
+      'Fails on a malformed qualifier, or an address that does not currently hold the tag. Funding gate: ' +
+      'a policy ALLOW the wallet cannot fund (too little RVN for the estimated miner fee) is ' +
+      'refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        qualifier: { type: 'string', description: 'Qualifier name, e.g. #KYC' },
+        name: { type: 'string', description: 'Alias for qualifier' },
+        address: { type: 'string', description: 'Address to remove the tag from' },
+        toAddress: { type: 'string', description: 'Alias for address' },
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        qty: { type: 'string', description: 'Must be "1" when given (default 1 — a tag removal has no quantity)' },
+      },
+      required: ['qualifier', 'address'],
+    },
+  },
+  {
     name: 'reissue_asset',
     description:
       'Reissue additional supply of an existing reissuable Ravencoin asset through the policy engine ' +
@@ -248,7 +298,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', or 'transfer'" },
+        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', 'addtag', 'removetag', or 'transfer'" },
         agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
         assetName: { type: 'string', description: 'Asset name, e.g. MYCOIN (issue also accepts name)' },
         name: { type: 'string', description: 'Alias for assetName on issue' },
@@ -693,6 +743,34 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
     }
+    case 'add_tag': {
+      const { status, body } = await api('/v1/assets/add-tag', {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: args.agentId ?? 'agent-1',
+          qualifier: args.qualifier ?? args.name,
+          address: args.address ?? args.toAddress,
+          qty: args.qty,
+        }),
+      });
+      const b = body as { decision?: { kind?: string } };
+      const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
+    }
+    case 'remove_tag': {
+      const { status, body } = await api('/v1/assets/remove-tag', {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: args.agentId ?? 'agent-1',
+          qualifier: args.qualifier ?? args.name,
+          address: args.address ?? args.toAddress,
+          qty: args.qty,
+        }),
+      });
+      const b = body as { decision?: { kind?: string } };
+      const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
+    }
     case 'reissue_asset': {
       const { status, body } = await api('/v1/assets/reissue', {
         method: 'POST',
@@ -944,7 +1022,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.49.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.50.0' },
       });
     }
     case 'notifications/initialized':

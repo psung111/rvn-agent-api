@@ -269,6 +269,48 @@ class RvnApiClient:
             },
         )
 
+    def add_tag(
+        self,
+        qualifier: str,
+        address: str,
+        agent_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Assign a qualifier tag (``#NAME``) to an address, so it can
+        receive restricted assets that require it. Policy-gated like a
+        transfer. A policy ALLOW the wallet cannot fund (too little RVN
+        for the estimated miner fee) comes back as DENY with
+        INSUFFICIENT_RVN_BALANCE instead of executing."""
+        return self._call(
+            "POST",
+            "/v1/assets/add-tag",
+            {
+                "qualifier": qualifier,
+                "address": address,
+                "agentId": agent_id or self.agent_id,
+            },
+        )
+
+    def remove_tag(
+        self,
+        qualifier: str,
+        address: str,
+        agent_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Remove a qualifier tag (``#NAME``) from an address, so it no
+        longer holds the tag. The mirror of ``add_tag``; policy-gated
+        like a transfer. A policy ALLOW the wallet cannot fund (too
+        little RVN for the estimated miner fee) comes back as DENY with
+        INSUFFICIENT_RVN_BALANCE instead of executing."""
+        return self._call(
+            "POST",
+            "/v1/assets/remove-tag",
+            {
+                "qualifier": qualifier,
+                "address": address,
+                "agentId": agent_id or self.agent_id,
+            },
+        )
+
     def transfer_asset(
         self,
         asset_name: str,
@@ -326,11 +368,12 @@ class RvnApiClient:
         """Dry-run an intent: returns the decision with zero side effects.
 
         ``op`` is one of ``issue`` | ``transfer`` | ``reissue`` |
-        ``subasset`` | ``unique`` | ``freeze`` | ``unfreeze``. The returned decision id is namespaced
+        ``subasset`` | ``unique`` | ``freeze`` | ``unfreeze`` | ``addtag`` |
+        ``removetag``. The returned decision id is namespaced
         ``sim-`` and can never be approved or denied. Balance-aware: a
         policy ALLOW the wallet cannot fund (asset balance too low for a
         transfer, or too little RVN for the issuance fee plus the
-        estimated miner fee — a freeze or unfreeze needs only the miner fee) comes back as DENY with
+        estimated miner fee — a freeze, unfreeze, addtag, or removetag needs only the miner fee) comes back as DENY with
         INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE,
         with a ``funding`` object carrying the requirement and the balance
         seen.

@@ -48,7 +48,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.49.0',
+    version: '0.50.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -510,6 +510,97 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/assets/add-tag': {
+      post: {
+        tags: ['Assets'],
+        summary: 'Assign a qualifier tag to an address',
+        description:
+          'Policy-gated like a transfer (per-op transfer cap, transfer approval threshold, ' +
+          'destination allowlist) — the asset-name pattern is applied to the name after the ' +
+          'leading `#`, so the default pattern denies every addtag until the operator opts in ' +
+          'with a pattern like `^#?[A-Z0-9._]{3,30}$`. The address is the tag target, ' +
+          'not a funds destination, but it is the intent\'s destination, so the allowlist and ' +
+          'blocked gates read it like a transfer\'s. A tag assignment has no quantity: qty is fixed at 1 ' +
+          '(omit it, or pass "1" — anything else is a 400). The only cost is the estimated miner ' +
+          'fee, so the funding gate refuses a policy ALLOW the wallet cannot fund with ' +
+          'INSUFFICIENT_RVN_BALANCE. Unknown or malformed qualifier, or an address that already ' +
+          'holds the tag: 502.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['qualifier', 'address'],
+                properties: {
+                  qualifier: { type: 'string', description: 'Qualifier name, e.g. #KYC (must be well-formed).' },
+                  name: { type: 'string', description: 'Alias for qualifier.' },
+                  address: { type: 'string', description: 'Address to assign the tag to.' },
+                  toAddress: { type: 'string', description: 'Alias for address.' },
+                  qty: { type: 'string', description: 'Must be "1" when given; defaults to "1".', enum: ['1'] },
+                  agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'ALLOW — executed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '202': { description: 'REQUIRE_APPROVAL — held for a human approver.', content: { 'application/json': { schema: { $ref: '#/components/schemas/HeldResult' } } } },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { description: 'DENY, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '429': { description: 'Rate limit exceeded.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
+    '/v1/assets/remove-tag': {
+      post: {
+        tags: ['Assets'],
+        summary: 'Remove a qualifier tag from an address',
+        description:
+          'The mirror of the add-tag route: after this the address no longer holds the ' +
+          '`#QUALIFIER` tag. Policy-gated like an addtag (and therefore like a transfer) — the ' +
+          'asset-name pattern is applied to the name after the leading `#`, so the default ' +
+          'pattern denies every removetag until the operator opts in with a pattern like ' +
+          '`^#?[A-Z0-9._]{3,30}$`. The address is the tag target, not a funds ' +
+          'destination, but it is the intent\'s destination, so the allowlist and blocked ' +
+          'gates read it like a transfer\'s. A tag removal has no quantity: qty is fixed at 1 ' +
+          '(omit it, or pass "1" — anything else is a 400). The only cost is the estimated miner ' +
+          'fee, so the funding gate refuses a policy ALLOW the wallet cannot fund with ' +
+          'INSUFFICIENT_RVN_BALANCE. Unknown or malformed qualifier, or an address that does not ' +
+          'currently hold the tag: 502.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['qualifier', 'address'],
+                properties: {
+                  qualifier: { type: 'string', description: 'Qualifier name, e.g. #KYC (must be well-formed).' },
+                  name: { type: 'string', description: 'Alias for qualifier.' },
+                  address: { type: 'string', description: 'Address to remove the tag from.' },
+                  toAddress: { type: 'string', description: 'Alias for address.' },
+                  qty: { type: 'string', description: 'Must be "1" when given; defaults to "1".', enum: ['1'] },
+                  agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'ALLOW — executed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '202': { description: 'REQUIRE_APPROVAL — held for a human approver.', content: { 'application/json': { schema: { $ref: '#/components/schemas/HeldResult' } } } },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { description: 'DENY, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '429': { description: 'Rate limit exceeded.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
     '/v1/assets/transfer': {
       post: {
         tags: ['Assets'],
@@ -867,7 +958,7 @@ export const openApiDocument = {
           '(read-only) — a transfer needs the wallet to hold the qty, a supply-creating op needs ' +
           'enough RVN for the issuance fee plus the estimated miner fee (from the node fee rate ' +
           'and the estimated transaction size; a transfer needs enough RVN for the miner fee on ' +
-          'top of the asset qty, a freeze or unfreeze needs enough RVN for the miner fee alone) — and an ALLOW the wallet cannot fund is reported as ' +
+          'top of the asset qty, a freeze, unfreeze, addtag, or removetag needs enough RVN for the miner fee alone) — and an ALLOW the wallet cannot fund is reported as ' +
           'DENY with INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE, with the `funding` ' +
           'object carrying the requirement and the balance seen. When the node cannot estimate a ' +
           'fee rate the check degrades to the issuance fee / asset qty alone. A policy DENY or hold carries no ' +
@@ -880,10 +971,10 @@ export const openApiDocument = {
                 type: 'object',
                 required: ['op', 'qty', 'destination'],
                 properties: {
-                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze'], description: 'Operation to simulate.' },
+                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', 'addtag', 'removetag'], description: 'Operation to simulate.' },
                   assetName: { type: 'string', description: 'Asset name (alias: name).' },
                   name: { type: 'string', description: 'Alias for assetName.' },
-                  qty: { type: 'string', description: 'Quantity in base units (decimal string). Defaults to "1" for op unique, freeze, or unfreeze.' },
+                  qty: { type: 'string', description: 'Quantity in base units (decimal string). Defaults to "1" for op unique, freeze, unfreeze, addtag, or removetag.' },
                   destination: { type: 'string', description: 'Destination address (alias: toAddress).' },
                   toAddress: { type: 'string', description: 'Alias for destination.' },
                   agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
@@ -1605,10 +1696,10 @@ export const openApiDocument = {
         properties: {
           id: { type: 'string' },
           agentId: { type: 'string' },
-          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'freeze_asset_address', 'unfreeze_asset_address'] },
-          assetName: { type: 'string', description: 'Asset name, uppercased (e.g. MYCOIN, MYCOIN/REWARDS, ROOT#TAG, $MYCOIN).' },
-          qtyBaseUnits: { type: 'string', description: 'Quantity in base units (decimal string). Unique assets, freezes, and unfreezes are always "1".' },
-          destination: { type: 'string', description: 'Destination address — for a freeze or unfreeze, the address being frozen / unfrozen.' },
+          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'freeze_asset_address', 'unfreeze_asset_address', 'add_tag', 'remove_tag'] },
+          assetName: { type: 'string', description: 'Asset name, uppercased (e.g. MYCOIN, MYCOIN/REWARDS, ROOT#TAG, $MYCOIN, #KYC).' },
+          qtyBaseUnits: { type: 'string', description: 'Quantity in base units (decimal string). Unique assets, freezes, unfreezes, and tag assignments are always "1".' },
+          destination: { type: 'string', description: 'Destination address — for a freeze or unfreeze, the address being frozen / unfrozen; for a tag assignment, the address being tagged / untagged.' },
           requestedAtMs: { type: 'integer', description: 'Epoch ms when the intent was submitted.' },
           execParams: {
             type: 'object',
