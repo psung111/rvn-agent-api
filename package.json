@@ -17,6 +17,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "cli": "tsx src/cli.ts",
     "demo": "tsx demo/run.ts",
     "dev": "tsx src/server.ts",
     "mcp": "tsx src/mcp.ts",
@@ -57,10 +58,11 @@
     "test:wallets": "tsx demo/per-agent-wallet-test.ts",
     "test:per-address-assets": "tsx demo/per-address-asset-test.ts",
     "test:agent-wallets": "tsx demo/per-agent-ravend-wallet-test.ts",
+    "test:cli": "tsx demo/cli-test.ts",
     "test:hold-expiry": "tsx demo/hold-expiry-test.ts",
     "test:registry": "tsx demo/registry-indexer-test.ts",
     "registry:seed": "tsx src/registry/seed-cli.ts",
     "registry:index": "tsx src/registry/index-cli.ts"
   },
-  "version": "0.50.0"
+  "version": "0.51.0"
 }

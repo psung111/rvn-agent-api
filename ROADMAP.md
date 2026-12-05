@@ -1541,6 +1541,50 @@ and logs the result in CHANGELOG.md.
   (stdlib-only, talks to the REST API over localhost, reuses the
   LangChain client's transport) covering those four jobs, so the
   README's curl examples become one-liners.
+  - [x] 2026-12-05 — v0.51.0 CLI hold workflow (slice 1, item partial):
+    new `src/cli/client.ts` — stdlib-only transport (global fetch, no
+    deps; the key rides a Bearer header and is never logged or echoed)
+    — plus `src/cli/commands.ts` (arg parsing, the three commands, and
+    the human/JSON formatting, all pure over a `CliTransport` so the
+    units run against a fake) and the thin `src/cli.ts` entrypoint
+    (`pnpm cli`). `pending [--agent <id>]` lists held intents with
+    kind, asset, qty, destination, reason codes, expiry countdown
+    (reusing `formatAgeMs`), and quorum progress (`quorum 1/2 of 3`);
+    the route has no agent filter, so `--agent` filters locally.
+    `approve` / `deny <intent-id> [--approver <name>]` (default
+    approver `operator`) resolve the hold through the normal path:
+    executed approvals print the txid, quorum partials print
+    `1/2 of 3 — waiting for 1 more approver(s)`, repeats print
+    already-counted, roster outsiders print the 403 with progress,
+    and 404/409/410 surface the server's error text; 401 prints an
+    auth hint without ever echoing the key. `--api` / `--key` /
+    `--json` are global flags (env defaults `RVN_API_URL` /
+    `RVN_API_KEY`, API default `http://127.0.0.1:3001`); exit codes
+    0 done / 1 API or transport error / 2 usage error. No new route
+    or tool: the CLI is a client of the existing REST surface, and
+    the OpenAPI spec is unchanged (the drift test covers it).
+    `initialize` now reports server version 0.51.0 (`src/mcp.ts`,
+    `package.json`, `langchain_rvn/pyproject.toml`); README gained
+    an "Operator CLI" section. Verified with new `pnpm test:cli`
+    (`demo/cli-test.ts`, 58 checks: arg-parsing and formatting
+    units, every approve/deny status path against a fake transport,
+    and a booted-API integration spawning the real binary — pending,
+    approve with txid, deny, re-approve 409, unknown 404, a 2-of-3
+    quorum hold through 202 partial / already-counted / roster 403 /
+    executed, --json, and an auth-on leg proving keyless and wrong-key
+    401s with the key never echoed); demo, mcp-smoke, approvals,
+    telegram-callback, simulate, reissue, subasset, unique, presets,
+    anomaly, store, archive, migrations, partition, webhooks,
+    ratelimit, metrics, prometheus, quorum, auth, mcp-auth, openapi,
+    docs, hold-aging, policy-history, funding, funding-gate,
+    miner-fee, wallet, guardrail, wallets, per-address-assets,
+    agent-wallets, hold-expiry, registry, freeze, unfreeze, tag-check,
+    tag-assign, langchain suites still green. One harness note: the
+    first sweep run failed mcp-smoke only because no API was running
+    on :3001 (the smoke test expects one, it does not boot it) — it
+    passed 133 checks on re-run against a booted API, no product code
+    at fault. Remainder: audit-chain verification and policy read/set
+    as CLI commands.
 - [ ] **IPFS metadata verification for issue intents** — `ipfsHash` is
   accepted blind today: an agent can mint an asset pointing at a hash
   that resolves to nothing (or to the wrong content) and only find

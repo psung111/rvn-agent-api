@@ -94,6 +94,28 @@ Policy defaults (`src/policy/presets.ts`): per-issue cap 100k units, approval ab
 asset names must match Ravencoin's `^[A-Z0-9._]{3,30}$`. Tune to taste — that's the
 whole product.
 
+## Operator CLI
+
+The everyday operator jobs — list pending holds, approve or deny one — are
+one-liners instead of hand-rolled curl (`pnpm cli`, stdlib-only, talks to
+the REST API over HTTP; `src/cli.ts`, tested by `pnpm test:cli`):
+
+```bash
+pnpm cli pending                                  # holds awaiting approval
+pnpm cli pending --agent agent-1                   # one agent's holds
+pnpm cli approve 9f2c1e5a-... --approver paul      # execute the held intent
+pnpm cli deny 9f2c1e5a-... --approver paul         # end the hold, nothing executes
+```
+
+Flags: `--api <url>` (default `$RVN_API_URL` or `http://127.0.0.1:3001`),
+`--key <key>` (default `$RVN_API_KEY`, sent as `Bearer` and never printed),
+`--json` (raw API response instead of the human table). A quorum hold
+reports its progress (`approval recorded for …: 1/2 of 3 — waiting for 1
+more approver(s)`); a repeat approval from the same approver counts once.
+Exit codes: 0 done, 1 the API answered with an error or could not be
+reached, 2 usage error. Audit verification and policy read/set are the
+next slice — they are still curl today.
+
 ## OpenAPI contract
 
 The machine-readable contract for the API above lives at
