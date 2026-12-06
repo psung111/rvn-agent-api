@@ -3,6 +3,9 @@
  * API. Global fetch, no dependencies; the API key rides a Bearer header
  * and is never logged or echoed in any error message, so a failed run
  * cannot leak it into a shell history or a log.
+ *
+ * v0.52.0: a `put()` for the policy-set command (read the policy, apply
+ * field overrides, PUT the merged policy back).
  */
 
 export interface CliResponse {
@@ -29,7 +32,11 @@ export class CliClient {
     return this.request('POST', path, body);
   }
 
-  private async request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<CliResponse> {
+  async put(path: string, body: unknown): Promise<CliResponse> {
+    return this.request('PUT', path, body);
+  }
+
+  private async request(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<CliResponse> {
     const headers: Record<string, string> = {};
     if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
     const init: RequestInit = { method, headers };

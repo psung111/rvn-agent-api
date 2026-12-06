@@ -1,4 +1,80 @@
 # Changelog
+## 2026-12-06 — v0.52.0 (Operator CLI audit + policy, slice 2 — item complete)
+
+- Operator CLI, audit-chain verification and policy read/set: the four
+  everyday operator jobs are now all one-liners. New `audit
+  [--limit <n>]` (default 50, 1..500) — it reports the server's verdict
+  on the whole retained chain AND recomputes every hash in the returned
+  tail itself, with `verifyChain` over the entries reversed to ascending
+  seq and anchored at the oldest returned entry's `prevHash` (GENESIS
+  for a full chain, the archive head hash after a retention prune — the
+  same anchor the server uses), so a pruned chain still verifies.
+  Either check failing is exit 1 with the broken seq named (`INVALID
+  (server verdict)` vs `INVALID (local recompute)`); `--json` carries
+  both verdicts plus `localBrokenSeq`. New `policy get <agentId>` —
+  the live policy as `agent:` / `version:` plus each field in a stable
+  order (lists comma-joined, objects compact JSON) — and `policy set
+  <agentId> field=value ...`, which is read-modify-write: GET the live
+  policy, apply the overrides, PUT the merged policy back with
+  `version: 1` and the target `agentId` forced (a GET of an agent with
+  no stored policy returns the `*` default, so the force is what makes
+  the PUT land on the right agent). Value shapes: integers for the
+  numeric fields, decimal strings passed through for the qty fields,
+  JSON arrays or comma-separated lists for the destination/roster
+  fields, a JSON object for `rateLimitKindLimits`, and an empty value
+  clears an optional field (a required field cannot be cleared —
+  usage error). Unknown fields, missing `=`, and non-integer numbers
+  are usage errors (exit 2) before any request is sent; server-side
+  validation (half rate-limit pairs, bad regexes) still surfaces as
+  the server's 400.
+- The transport gained `put()` on `CliTransport` / `CliClient`. No new
+  route or tool: the CLI is a client of the existing REST surface, so
+  the OpenAPI spec is unchanged (the drift test covers it).
+  `initialize` now reports server version 0.52.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README "Operator
+  CLI" section rewritten around the four jobs.
+- New checks: `pnpm test:cli` extended (now 102 checks — audit units
+  with a real `makeChainedEntry` chain: server-invalid vs
+  locally-broken, the empty chain, malformed entries, `--limit`
+  parsing and the limit=50 default; policy units: get formatting, the
+  full read-modify-write with the PUT body asserted, every value
+  shape, unknown fields, bad integers, clearing, and the PUT 400;
+  plus booted-API integrations — audit on a live chain and
+  `--limit 2`, policy get/set round-tripping a real TTL change with
+  the allowlist untouched, a bad field exiting 2, and the auth-on leg
+  extended with keyless audit/policy 401s and an operator-key audit).
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:tag-check`, `pnpm test:tag-assign`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content. No local Postgres on this VM, so the Postgres
+  live legs were skipped (as in recent sessions); the slice needs no
+  migration. One test finding, not product code: the auth-on leg's
+  "fresh" API already held 4 audit entries at operator-audit time —
+  the four AUTH_FAILED entries from the keyless/wrong-key 401s
+  earlier in the leg — so the check now asserts the valid pattern
+  instead of 0 entries.
+- The operator CLI item is complete; the next top item is IPFS
+  metadata verification for issue intents.
+
 ## 2026-12-05 — v0.51.0 (Operator CLI hold workflow, slice 1 — item partial)
 
 - Operator CLI, the hold workflow: the everyday operator jobs are now

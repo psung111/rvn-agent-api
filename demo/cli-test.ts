@@ -1,6 +1,7 @@
 /**
- * cli-test: checks for the operator CLI (v0.51.0, slice 1 — the hold
- * workflow: pending / approve / deny).
+ * cli-test: checks for the operator CLI (v0.52.0, slice 2 — audit-chain
+ * verification and policy read/set, on top of the v0.51.0 hold workflow:
+ * pending / approve / deny).
  *
  *   pnpm test:cli
  *
@@ -9,7 +10,11 @@
  * --agent filter, quorum progress, and destination truncation; approve /
  * deny output for 200 executed, 202 quorum partial / already-counted,
  * 403 roster, 404, 409, 410, and 401; --json passthrough; the key never
- * appearing in output; an unreachable API; usage errors (exit 2).
+ * appearing in output; an unreachable API; usage errors (exit 2); the
+ * audit command incl. server-invalid, locally-broken, empty-chain, and
+ * malformed-entry cases plus --limit parsing; policy get formatting and
+ * policy set read-modify-write incl. every value shape, unknown fields,
+ * bad integers, clearing optional fields, and server 400s.
  *
  * Integration: boots the real API as a child process (MOCK_RVN=true),
  * then spawns the real CLI binary (`tsx src/cli.ts`) and asserts stdout,
@@ -17,13 +22,15 @@
  * (executed + txid), deny, re-approve of a resolved hold (409), unknown
  * intent (404), a two-approver quorum hold (202 partial, already-counted,
  * then executed), --json output, and an auth-on leg (keyless 401, a wrong
- * key never echoed, operator key works).
+ * key never echoed, operator key works) — plus audit on a live chain and
+ * policy get/set round-tripping a real policy.
  *
  * Nothing touches the network: the API is localhost-only.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { parseArgs, runCli, type CliTransport } from '../src/cli/commands.js';
+import { makeChainedEntry, type AuditEntry } from '../src/audit.js';
 
 const repo = process.cwd();
 const tsx = join(repo, 'node_modules', '.bin', 'tsx');
@@ -47,7 +54,7 @@ function check(name: string, cond: boolean, detail?: unknown) {
 }
 
 // ================= fake transport =================
-type Handler = (method: 'GET' | 'POST', path: string, body?: unknown) => { status: number; body: unknown };
+type Handler = (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown) => { status: number; body: unknown };
 
 class FakeTransport implements CliTransport {
   constructor(private handler: Handler) {}
@@ -56,6 +63,9 @@ class FakeTransport implements CliTransport {
   }
   async post(path: string, body: unknown) {
     return this.handler('POST', path, body);
+  }
+  async put(path: string, body: unknown) {
+    return this.handler('PUT', path, body);
   }
 }
 
@@ -243,6 +253,176 @@ async function main() {
   const twoIds = await runCli(executed, ['approve', 'a', 'b'], {});
   check('approve with two ids: exit 2', twoIds.exitCode === 2 && twoIds.stderr.includes('exactly one intent id'), twoIds);
 
+  // ================= audit (fake) =================
+  const e1 = makeChainedEntry(undefined, 'DECISION', 'i1', 'agent-1', { kind: 'ALLOW' }, 1000);
+  const e2 = makeChainedEntry(e1, 'EXECUTION_SKIPPED', 'i1', 'agent-1', { txid: 'tx-1' }, 1001);
+  const e3 = makeChainedEntry(e2, 'DECISION', 'i2', 'agent-2', { kind: 'DENY' }, 1002);
+  // The API serves the tail newest-first; the CLI reverses it to verify.
+  const chainBody = { chainValid: true, entries: [e3, e2, e1] };
+  check('parseArgs: --limit=10 captured', parseArgs(['audit', '--limit=10'], {}).limit === 10);
+  check('parseArgs: --limit 0 is an error', parseArgs(['audit', '--limit', '0'], {}).error === '--limit needs an integer 1..500');
+  check('parseArgs: --limit abc is an error', parseArgs(['audit', '--limit', 'abc'], {}).error === '--limit needs an integer 1..500');
+  check('parseArgs: --limit 501 is an error', parseArgs(['audit', '--limit', '501'], {}).error === '--limit needs an integer 1..500');
+  let seenPath = '';
+  const auditOk = new FakeTransport((method, path) => {
+    seenPath = path;
+    return { status: 200, body: chainBody };
+  });
+  const audited = await runCli(auditOk, ['audit'], {});
+  check('audit valid chain: seq range + head hash, exit 0',
+    audited.exitCode === 0 &&
+    audited.stdout.trim() === `audit chain valid: 3 entries (seq 0–2), head ${e3.hash.slice(0, 12)}…`,
+    audited);
+  check('audit defaults to limit=50', seenPath === '/v1/audit?limit=50', seenPath);
+  const auditLimited = await runCli(auditOk, ['audit', '--limit', '7'], {});
+  check('audit --limit reaches the API as limit=7',
+    auditLimited.exitCode === 0 && seenPath === '/v1/audit?limit=7', seenPath);
+  const auditJson = await runCli(auditOk, ['audit', '--json'], {});
+  const auditParsed = JSON.parse(auditJson.stdout) as { chainValid: boolean; localValid: boolean; localBrokenSeq: number; entries: unknown[] };
+  check('audit --json: server + local verdicts, entries as served',
+    auditJson.exitCode === 0 && auditParsed.chainValid === true && auditParsed.localValid === true &&
+    auditParsed.localBrokenSeq === -1 && auditParsed.entries.length === 3,
+    auditJson);
+  const serverBad = new FakeTransport(() => ({ status: 200, body: { chainValid: false, entries: [e3, e2, e1] } }));
+  const serverBadOut = await runCli(serverBad, ['audit'], {});
+  check('audit server-invalid: exit 1, names the server verdict',
+    serverBadOut.exitCode === 1 && serverBadOut.stderr.includes('INVALID (server verdict)'), serverBadOut);
+  const tampered = { ...e2, hash: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef' };
+  const localBad = new FakeTransport(() => ({ status: 200, body: { chainValid: true, entries: [e3, tampered, e1] } }));
+  const localBadOut = await runCli(localBad, ['audit'], {});
+  check('audit locally-broken: exit 1, names the broken seq',
+    localBadOut.exitCode === 1 &&
+    localBadOut.stderr.includes('INVALID (local recompute)') &&
+    localBadOut.stderr.includes('first broken seq 1'),
+    localBadOut);
+  const emptyChain = new FakeTransport(() => ({ status: 200, body: { chainValid: true, entries: [] } }));
+  const emptyAudited = await runCli(emptyChain, ['audit'], {});
+  check('audit empty chain: valid, 0 entries, exit 0',
+    emptyAudited.exitCode === 0 && emptyAudited.stdout.trim() === 'audit chain valid: 0 entries', emptyAudited);
+  const malformed = new FakeTransport(() => ({ status: 200, body: { chainValid: true, entries: [{ seq: 0 }] } }));
+  const malformedOut = await runCli(malformed, ['audit'], {});
+  check('audit malformed entry: exit 1, says so',
+    malformedOut.exitCode === 1 && malformedOut.stderr.includes('malformed audit entries'), malformedOut);
+  const auditErr = new FakeTransport(() => ({ status: 500, body: { error: 'audit store down' } }));
+  const auditErrOut = await runCli(auditErr, ['audit'], {});
+  check('audit 500 surfaces the API error text',
+    auditErrOut.exitCode === 1 && auditErrOut.stderr.trim() === 'error: audit store down', auditErrOut);
+
+  // ================= policy get / set (fake) =================
+  const BASE_POLICY = {
+    version: 1,
+    agentId: 'agent-1',
+    maxIssueQtyBaseUnits: '100000000000',
+    approvalAboveIssueQtyBaseUnits: '10000000000',
+    dailyIssueBudgetBaseUnits: '500000000000',
+    maxTransferQtyBaseUnits: '100000000000',
+    approvalAboveTransferQtyBaseUnits: '10000000000',
+    allowedDestinations: ['mtest1wallet0000001xxxxxxxxxxxx'],
+    blockedDestinations: [],
+    assetNamePattern: '^[A-Z0-9._]{3,30}$',
+    decisionTtlSeconds: 60,
+    rateLimitMaxOps: 10,
+    rateLimitWindowSeconds: 3600,
+  };
+  const policyGet = new FakeTransport(() => ({ status: 200, body: BASE_POLICY }));
+  const got = await runCli(policyGet, ['policy', 'get', 'agent-1'], {});
+  check('policy get: agent, caps, TTL, destinations, exit 0',
+    got.exitCode === 0 &&
+    got.stdout.includes('agent: agent-1') &&
+    got.stdout.includes('maxIssueQtyBaseUnits: 100000000000') &&
+    got.stdout.includes('decisionTtlSeconds: 60') &&
+    got.stdout.includes('allowedDestinations: mtest1wallet0000001xxxxxxxxxxxx') &&
+    got.stdout.includes('rateLimitMaxOps: 10'),
+    got);
+  const gotJson = await runCli(policyGet, ['policy', 'get', 'agent-1', '--json'], {});
+  check('policy get --json prints the raw policy',
+    gotJson.exitCode === 0 && (JSON.parse(gotJson.stdout) as { agentId: string }).agentId === 'agent-1', gotJson);
+  const policy404 = new FakeTransport(() => ({ status: 404, body: { error: 'no such policy' } }));
+  const got404 = await runCli(policy404, ['policy', 'get', 'agent-9'], {});
+  check('policy get 404: exit 1, surfaces the error',
+    got404.exitCode === 1 && got404.stderr.trim() === 'error: no such policy', got404);
+
+  // A stateful fake: GET returns the base policy, PUT captures the body.
+  let putBody: unknown;
+  let putPath = '';
+  const policySetFake = new FakeTransport((method, path, body) => {
+    if (method === 'GET') return { status: 200, body: BASE_POLICY };
+    putPath = path;
+    putBody = body;
+    return { status: 200, body };
+  });
+  const setOut = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'decisionTtlSeconds=300', 'allowedDestinations=a1,a2'], {});
+  const merged = putBody as Record<string, unknown>;
+  check('policy set: GET then PUT with the merged policy, changed fields named',
+    setOut.exitCode === 0 &&
+    putPath === '/v1/policies/agent-1' &&
+    merged.decisionTtlSeconds === 300 &&
+    Array.isArray(merged.allowedDestinations) &&
+    (merged.allowedDestinations as string[]).join(',') === 'a1,a2' &&
+    merged.maxIssueQtyBaseUnits === '100000000000' &&
+    merged.version === 1 &&
+    merged.agentId === 'agent-1' &&
+    setOut.stdout.includes('policy updated for agent-1:') &&
+    setOut.stdout.includes('decisionTtlSeconds: 300') &&
+    setOut.stdout.includes('allowedDestinations: a1, a2'),
+    { setOut, putBody });
+  const setJson = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'decisionTtlSeconds=120', '--json'], {});
+  check('policy set --json prints the PUT response',
+    setJson.exitCode === 0 && (JSON.parse(setJson.stdout) as { decisionTtlSeconds: number }).decisionTtlSeconds === 120,
+    setJson);
+  const setBadField = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'bogus=1'], {});
+  check('policy set unknown field: exit 2, names the field',
+    setBadField.exitCode === 2 && setBadField.stderr.includes('unknown policy field bogus'), setBadField);
+  const setBadInt = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'decisionTtlSeconds=abc'], {});
+  check('policy set non-integer number: exit 2',
+    setBadInt.exitCode === 2 && setBadInt.stderr.includes('needs an integer'), setBadInt);
+  const setNoEq = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'decisionTtlSeconds'], {});
+  check('policy set without field=value: exit 2',
+    setNoEq.exitCode === 2 && setNoEq.stderr.includes('needs field=value'), setNoEq);
+  const setNone = await runCli(policySetFake, ['policy', 'set', 'agent-1'], {});
+  check('policy set with no overrides: exit 2',
+    setNone.exitCode === 2 && setNone.stderr.includes('at least one field=value'), setNone);
+  const setClear = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'rateLimitMaxOps='], {});
+  check('policy set with an empty value clears the optional field',
+    setClear.exitCode === 0 &&
+    !('rateLimitMaxOps' in (putBody as Record<string, unknown>)) &&
+    setClear.stdout.includes('rateLimitMaxOps: (cleared)'),
+    { setClear, putBody });
+  const setClearRequired = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'decisionTtlSeconds='], {});
+  check('policy set cannot clear a required field: exit 2',
+    setClearRequired.exitCode === 2 && setClearRequired.stderr.includes('cannot be cleared'), setClearRequired);
+  const setJsonArray = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'allowedDestinations=["x","y"]'], {});
+  check('policy set accepts a JSON array for a list field',
+    setJsonArray.exitCode === 0 &&
+    JSON.stringify((putBody as Record<string, unknown>).allowedDestinations) === '["x","y"]',
+    putBody);
+  const setKindLimits = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'rateLimitKindLimits={"transfer_asset":{"maxOps":5,"windowSeconds":60}}'], {});
+  check('policy set accepts a JSON object for rateLimitKindLimits',
+    setKindLimits.exitCode === 0 &&
+    JSON.stringify((putBody as Record<string, unknown>).rateLimitKindLimits) ===
+      '{"transfer_asset":{"maxOps":5,"windowSeconds":60}}',
+    putBody);
+  const setBadJson = await runCli(policySetFake, ['policy', 'set', 'agent-1', 'allowedDestinations=[1,2]'], {});
+  check('policy set rejects a non-string JSON array: exit 2',
+    setBadJson.exitCode === 2 && setBadJson.stderr.includes('array of strings'), setBadJson);
+  const put400 = new FakeTransport((method) =>
+    method === 'GET'
+      ? { status: 200, body: BASE_POLICY }
+      : { status: 400, body: { error: 'assetNamePattern is not a valid regex' } },
+  );
+  const set400 = await runCli(put400, ['policy', 'set', 'agent-1', 'assetNamePattern=['], {});
+  check('policy set PUT 400: exit 1, surfaces the server error',
+    set400.exitCode === 1 && set400.stderr.trim() === 'error: assetNamePattern is not a valid regex', set400);
+  const noSub = await runCli(policyGet, ['policy'], {});
+  check('policy with no subcommand: exit 2', noSub.exitCode === 2 && noSub.stderr.includes('policy needs get or set'), noSub);
+  const badSub = await runCli(policyGet, ['policy', 'frobnicate', 'agent-1'], {});
+  check('policy with a bad subcommand: exit 2', badSub.exitCode === 2 && badSub.stderr.includes('policy needs get or set'), badSub);
+  const noAgent = await runCli(policyGet, ['policy', 'get'], {});
+  check('policy get with no agent: exit 2', noAgent.exitCode === 2 && noAgent.stderr.includes('needs an agent id'), noAgent);
+  const extraPos = await runCli(policyGet, ['policy', 'get', 'agent-1', 'extra'], {});
+  check('policy get with an extra positional: exit 2',
+    extraPos.exitCode === 2 && extraPos.stderr.includes('exactly one agent id'), extraPos);
+
   // ================= booted-API integration =================
   let child1: ChildProcess | undefined;
   let child2: ChildProcess | undefined;
@@ -356,6 +536,52 @@ async function main() {
       secondApprove.code === 0 && secondApprove.stdout.includes(`approved ${holdQId}: executed, txid `),
       secondApprove);
 
+    // ================= audit + policy integration =================
+    const auditCli = await cli(['--api', API1, 'audit']);
+    check('CLI audit on a live chain: valid, seq range from 0, head hash, exit 0',
+      auditCli.code === 0 &&
+      /^audit chain valid: \d+ entries \(seq 0–\d+\), head [0-9a-f]{12}…$/.test(auditCli.stdout.trim()),
+      auditCli);
+    const auditJsonCli = await cli(['--api', API1, 'audit', '--json']);
+    const auditJsonBody = JSON.parse(auditJsonCli.stdout) as {
+      chainValid: boolean; localValid: boolean; localBrokenSeq: number; entries: unknown[];
+    };
+    check('CLI audit --json: server + local verdicts agree, entries present',
+      auditJsonCli.code === 0 &&
+      auditJsonBody.chainValid === true &&
+      auditJsonBody.localValid === true &&
+      auditJsonBody.localBrokenSeq === -1 &&
+      auditJsonBody.entries.length > 0,
+      auditJsonCli);
+    const auditLimitedCli = await cli(['--api', API1, 'audit', '--limit', '2']);
+    check('CLI audit --limit 2: valid over exactly 2 entries',
+      auditLimitedCli.code === 0 && auditLimitedCli.stdout.includes('2 entries (seq '), auditLimitedCli);
+    const policyGetCli = await cli(['--api', API1, 'policy', 'get', 'agent-1']);
+    check('CLI policy get: agent-1 policy with the allowlisted address, exit 0',
+      policyGetCli.code === 0 &&
+      policyGetCli.stdout.includes('agent: agent-1') &&
+      policyGetCli.stdout.includes(address) &&
+      policyGetCli.stdout.includes('decisionTtlSeconds: 60'),
+      policyGetCli);
+    const policySetCli = await cli(['--api', API1, 'policy', 'set', 'agent-1', 'decisionTtlSeconds=120']);
+    check('CLI policy set: TTL 120, names the change, exit 0',
+      policySetCli.code === 0 &&
+      policySetCli.stdout.includes('policy updated for agent-1:') &&
+      policySetCli.stdout.includes('decisionTtlSeconds: 120'),
+      policySetCli);
+    const policyGetAfter = await cli(['--api', API1, 'policy', 'get', 'agent-1']);
+    check('CLI policy get after set: TTL reads 120, allowlist untouched',
+      policyGetAfter.code === 0 &&
+      policyGetAfter.stdout.includes('decisionTtlSeconds: 120') &&
+      policyGetAfter.stdout.includes(address),
+      policyGetAfter);
+    const policySetBack = await cli(['--api', API1, 'policy', 'set', 'agent-1', 'decisionTtlSeconds=60']);
+    check('CLI policy set restores TTL 60',
+      policySetBack.code === 0 && policySetBack.stdout.includes('decisionTtlSeconds: 60'), policySetBack);
+    const policyBadField = await cli(['--api', API1, 'policy', 'set', 'agent-1', 'bogus=1']);
+    check('CLI policy set with a bad field: exit 2, nothing sent',
+      policyBadField.code === 2 && policyBadField.stderr.includes('unknown policy field bogus'), policyBadField);
+
     // ================= auth-on leg =================
     child2 = await bootApi(API2_PORT, {
       RVN_AUTH_ENABLED: 'true',
@@ -376,6 +602,23 @@ async function main() {
     const envKey = await cli(['--api', API2, 'pending'], { RVN_API_KEY: OPERATOR_KEY });
     check('auth-on: RVN_API_KEY env var is picked up',
       envKey.code === 0 && envKey.stdout.trim() === 'No pending holds.', envKey);
+    const keylessAudit = await cli(['--api', API2, 'audit']);
+    check('auth-on: keyless audit 401s, exit 1',
+      keylessAudit.code === 1 && keylessAudit.stderr.includes('authentication failed (401)'), keylessAudit);
+    const keylessPolicy = await cli(['--api', API2, 'policy', 'get', 'agent-1']);
+    check('auth-on: keyless policy get 401s, exit 1',
+      keylessPolicy.code === 1 && keylessPolicy.stderr.includes('authentication failed (401)'), keylessPolicy);
+    const operatorAudit = await cli(['--api', API2, '--key', OPERATOR_KEY, 'audit']);
+    check('auth-on: operator key audit is valid (entries include the earlier AUTH_FAILED 401s)',
+      operatorAudit.code === 0 &&
+      /^audit chain valid: \d+ entries \(seq 0–\d+\), head [0-9a-f]{12}…$/.test(operatorAudit.stdout.trim()),
+      operatorAudit);
+    const operatorPolicy = await cli(['--api', API2, '--key', OPERATOR_KEY, 'policy', 'get', 'agent-1']);
+    check('auth-on: operator key policy get works, shows the default policy',
+      operatorPolicy.code === 0 &&
+      operatorPolicy.stdout.includes('agent: *') &&
+      operatorPolicy.stdout.includes('decisionTtlSeconds: 60'),
+      operatorPolicy);
 
     // ================= unreachable API =================
     const downCli = await cli(['--api', 'http://127.0.0.1:9', 'pending']);

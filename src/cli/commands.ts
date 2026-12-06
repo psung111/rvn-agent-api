@@ -1,7 +1,6 @@
 /**
- * Operator CLI commands (v0.51.0) — the hold workflow: list pending holds,
- * approve one, deny one. Audit verification and policy read/set are the
- * next slice; this module grows by one command function each.
+ * Operator CLI commands (v0.52.0) — the hold workflow (pending / approve /
+ * deny, v0.51.0) plus audit-chain verification and policy read/set.
  *
  * Everything here is pure over a `CliTransport`: `runCli` takes the
  * transport and the raw argv and returns `{ exitCode, stdout, stderr }`,
@@ -9,12 +8,28 @@
  * (`src/cli.ts`) only builds the real client and prints. Exit codes:
  * 0 = the command did what it said, 1 = the API answered with an error
  * or could not be reached, 2 = usage error.
+ *
+ * The audit command trusts nothing it did not check itself: the server
+ * reports `chainValid` for the whole retained chain, and the CLI
+ * recomputes every hash in the returned tail with `verifyChain` (the
+ * tail arrives newest-first, so it is reversed to ascending seq first
+ * and anchored at the oldest returned entry's prevHash — exactly the
+ * anchor the server uses after a retention prune). Either check failing
+ * is exit 1 with the broken seq named.
+ *
+ * Policy set is read-modify-write: GET the agent's live policy, apply
+ * the `field=value` overrides, PUT the merged policy back. The server
+ * still validates the whole policy (unknown fields never reach it — the
+ * CLI rejects them first — but ranges, half-pairs, and bad regexes are
+ * the server's 400, surfaced verbatim).
  */
 import { formatAgeMs } from '../approvals/hold-aging.js';
+import { verifyChain, type AuditEntry } from '../audit.js';
 
 export interface CliTransport {
   get(path: string): Promise<{ status: number; body: unknown }>;
   post(path: string, body: unknown): Promise<{ status: number; body: unknown }>;
+  put(path: string, body: unknown): Promise<{ status: number; body: unknown }>;
 }
 
 export interface CliEnv {
@@ -47,11 +62,29 @@ Commands:
   pending [--agent <agentId>]            list intents awaiting approval
   approve <intent-id> [--approver <n>]   approve a held intent (default approver: ${DEFAULT_APPROVER})
   deny <intent-id> [--approver <n>]      deny a held intent (any single approver ends the hold)
+  audit [--limit <n>]                    verify the audit chain (server verdict + local hash recompute)
+  policy get <agentId>                   show an agent's policy
+  policy set <agentId> <field=value>...  change policy fields (GET, apply, PUT back)
   help                                   show this help
+
+Policy fields (set): maxIssueQtyBaseUnits, approvalAboveIssueQtyBaseUnits,
+  dailyIssueBudgetBaseUnits, maxTransferQtyBaseUnits,
+  approvalAboveTransferQtyBaseUnits, assetNamePattern, decisionTtlSeconds,
+  allowedDestinations, blockedDestinations, rateLimitMaxOps,
+  rateLimitWindowSeconds, rateLimitKindLimits, anomalyQtyMultiple,
+  anomalyMinHistory, anomalyBurstWindowSeconds, anomalyBurstMinCount,
+  quorumApprovals, quorumAboveIssueQtyBaseUnits,
+  quorumAboveTransferQtyBaseUnits, quorumApprovers.
+  Numbers take integers; lists take a JSON array or a comma-separated list;
+  rateLimitKindLimits takes a JSON object; an empty value (field=) clears
+  an optional field.
 
 Examples:
   pnpm cli pending
   pnpm cli approve 9f2c1e5a-... --approver paul
+  pnpm cli audit
+  pnpm cli policy get agent-1
+  pnpm cli policy set agent-1 decisionTtlSeconds=300 allowedDestinations=addr1,addr2
   RVN_API_KEY=rvn_... pnpm cli pending --json`;
 
 interface ParsedArgs {
@@ -62,10 +95,15 @@ interface ParsedArgs {
   json: boolean;
   approver: string;
   agentId?: string;
+  /** Audit tail size (default AUDIT_DEFAULT_LIMIT). */
+  limit?: number;
   error?: string;
 }
 
-const VALUE_FLAGS = new Set(['--api', '--key', '--approver', '--agent']);
+export const AUDIT_DEFAULT_LIMIT = 50;
+export const AUDIT_MAX_LIMIT = 500;
+
+const VALUE_FLAGS = new Set(['--api', '--key', '--approver', '--agent', '--limit']);
 
 /** Parse argv (flags may appear before or after the command). */
 export function parseArgs(argv: string[], env: CliEnv): ParsedArgs {
@@ -102,6 +140,14 @@ export function parseArgs(argv: string[], env: CliEnv): ParsedArgs {
       else if (name === '--key') parsed.apiKey = value;
       else if (name === '--approver') parsed.approver = value;
       else if (name === '--agent') parsed.agentId = value;
+      else if (name === '--limit') {
+        const n = Number(value);
+        if (!Number.isInteger(n) || n < 1 || n > AUDIT_MAX_LIMIT) {
+          parsed.error = `--limit needs an integer 1..${AUDIT_MAX_LIMIT}`;
+          return parsed;
+        }
+        parsed.limit = n;
+      }
       continue;
     }
     if (arg.startsWith('-')) {
@@ -257,6 +303,282 @@ async function runResolve(
   return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
 }
 
+async function runAudit(client: CliTransport, parsed: ParsedArgs): Promise<CliResult> {
+  const limit = parsed.limit ?? AUDIT_DEFAULT_LIMIT;
+  let res: { status: number; body: unknown };
+  try {
+    res = await client.get(`/v1/audit?limit=${limit}`);
+  } catch (err) {
+    return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+  }
+  if (
+    res.status !== 200 ||
+    !isRecord(res.body) ||
+    typeof res.body.chainValid !== 'boolean' ||
+    !Array.isArray(res.body.entries)
+  ) {
+    return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+  }
+  const entries = res.body.entries as unknown[];
+  // tail() returns newest-first; verify ascending, anchored at the oldest
+  // returned entry's prevHash (GENESIS for a full chain, the archive head
+  // hash after a retention prune — the same anchor the server uses).
+  const ascending = [...entries].reverse();
+  let localValid = true;
+  let localBrokenSeq = -1;
+  if (ascending.length > 0) {
+    if (!ascending.every(isAuditEntry)) {
+      return { exitCode: 1, stdout: '', stderr: 'error: the API returned malformed audit entries\n' };
+    }
+    localBrokenSeq = verifyChain(ascending as AuditEntry[], (ascending[0] as AuditEntry).prevHash);
+    localValid = localBrokenSeq === -1;
+  }
+  const serverValid = res.body.chainValid as boolean;
+  if (parsed.json) {
+    return {
+      exitCode: serverValid && localValid ? 0 : 1,
+      stdout: `${JSON.stringify({ chainValid: serverValid, localValid, localBrokenSeq, entries }, null, 2)}\n`,
+      stderr: '',
+    };
+  }
+  if (!serverValid || !localValid) {
+    const broken = localBrokenSeq >= 0 ? ` — local recompute: first broken seq ${localBrokenSeq}` : '';
+    const verdict = !serverValid ? 'INVALID (server verdict)' : 'INVALID (local recompute)';
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `error: audit chain ${verdict} over ${entries.length} entries${broken}\n`,
+    };
+  }
+  if (entries.length === 0) {
+    return { exitCode: 0, stdout: 'audit chain valid: 0 entries\n', stderr: '' };
+  }
+  const first = ascending[0] as AuditEntry;
+  const last = ascending[ascending.length - 1] as AuditEntry;
+  return {
+    exitCode: 0,
+    stdout: `audit chain valid: ${entries.length} entries (seq ${first.seq}–${last.seq}), head ${last.hash.slice(0, 12)}…\n`,
+    stderr: '',
+  };
+}
+
+function isAuditEntry(v: unknown): v is AuditEntry {
+  return (
+    isRecord(v) &&
+    typeof v.seq === 'number' &&
+    typeof v.prevHash === 'string' &&
+    typeof v.hash === 'string' &&
+    typeof v.atMs === 'number' &&
+    typeof v.kind === 'string' &&
+    typeof v.intentId === 'string' &&
+    isRecord(v.detail)
+  );
+}
+
+// ---- policy get / set ----
+
+/** Policy fields that carry base-unit quantities as decimal strings. */
+const POLICY_QTY_FIELDS = new Set([
+  'maxIssueQtyBaseUnits',
+  'approvalAboveIssueQtyBaseUnits',
+  'dailyIssueBudgetBaseUnits',
+  'maxTransferQtyBaseUnits',
+  'approvalAboveTransferQtyBaseUnits',
+  'quorumAboveIssueQtyBaseUnits',
+  'quorumAboveTransferQtyBaseUnits',
+]);
+
+/** Policy fields that carry plain integers. */
+const POLICY_NUMBER_FIELDS = new Set([
+  'decisionTtlSeconds',
+  'rateLimitMaxOps',
+  'rateLimitWindowSeconds',
+  'anomalyQtyMultiple',
+  'anomalyMinHistory',
+  'anomalyBurstWindowSeconds',
+  'anomalyBurstMinCount',
+  'quorumApprovals',
+]);
+
+/** Policy fields that carry string lists. */
+const POLICY_ARRAY_FIELDS = new Set(['allowedDestinations', 'blockedDestinations', 'quorumApprovers']);
+
+/** The nine fields a PUT must carry (the server 400s without them). */
+const POLICY_REQUIRED_FIELDS = new Set([
+  ...POLICY_QTY_FIELDS,
+  'allowedDestinations',
+  'blockedDestinations',
+  'assetNamePattern',
+  'decisionTtlSeconds',
+]);
+
+const POLICY_SET_ORDER = [
+  'maxIssueQtyBaseUnits',
+  'approvalAboveIssueQtyBaseUnits',
+  'dailyIssueBudgetBaseUnits',
+  'maxTransferQtyBaseUnits',
+  'approvalAboveTransferQtyBaseUnits',
+  'allowedDestinations',
+  'blockedDestinations',
+  'assetNamePattern',
+  'decisionTtlSeconds',
+  'rateLimitMaxOps',
+  'rateLimitWindowSeconds',
+  'rateLimitKindLimits',
+  'anomalyQtyMultiple',
+  'anomalyMinHistory',
+  'anomalyBurstWindowSeconds',
+  'anomalyBurstMinCount',
+  'quorumApprovals',
+  'quorumAboveIssueQtyBaseUnits',
+  'quorumAboveTransferQtyBaseUnits',
+  'quorumApprovers',
+];
+
+type PolicyOverride =
+  | { field: string; value: unknown }
+  | { field: string; clear: true };
+
+/** Parse one `field=value` override. Returns an error string on a usage problem. */
+function parsePolicyOverride(raw: string): PolicyOverride | { error: string } {
+  const eq = raw.indexOf('=');
+  if (eq < 0) return { error: `override ${raw} needs field=value` };
+  const field = raw.slice(0, eq);
+  const value = raw.slice(eq + 1);
+  const known =
+    POLICY_QTY_FIELDS.has(field) ||
+    POLICY_NUMBER_FIELDS.has(field) ||
+    POLICY_ARRAY_FIELDS.has(field) ||
+    field === 'assetNamePattern' ||
+    field === 'rateLimitKindLimits';
+  if (!known) return { error: `unknown policy field ${field}` };
+  if (value === '') {
+    if (POLICY_REQUIRED_FIELDS.has(field)) {
+      return { error: `field ${field} is required and cannot be cleared` };
+    }
+    return { field, clear: true };
+  }
+  if (POLICY_NUMBER_FIELDS.has(field)) {
+    if (!/^\d+$/.test(value)) return { error: `field ${field} needs an integer, got ${value}` };
+    return { field, value: Number(value) };
+  }
+  if (POLICY_ARRAY_FIELDS.has(field)) {
+    if (value.startsWith('[')) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        return { error: `field ${field} needs a JSON array, got ${value}` };
+      }
+      if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === 'string')) {
+        return { error: `field ${field} needs a JSON array of strings, got ${value}` };
+      }
+      return { field, value: parsed };
+    }
+    return { field, value: value.split(',').map((s) => s.trim()).filter((s) => s !== '') };
+  }
+  if (field === 'rateLimitKindLimits') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return { error: `field ${field} needs a JSON object, got ${value}` };
+    }
+    if (!isRecord(parsed)) return { error: `field ${field} needs a JSON object, got ${value}` };
+    return { field, value: parsed };
+  }
+  // Quantity strings and the name pattern pass through verbatim; the
+  // server validates the shape (bad regex, non-integer qty -> 400).
+  return { field, value };
+}
+
+function formatPolicyValue(value: unknown): string {
+  if (Array.isArray(value)) return value.map((v) => String(v)).join(', ') || '(empty)';
+  if (isRecord(value)) return JSON.stringify(value);
+  return String(value);
+}
+
+/** Human-readable policy: identity first, then fields in POLICY_SET_ORDER. */
+function formatPolicy(policy: Record<string, unknown>): string {
+  const lines: string[] = [];
+  if (typeof policy.agentId === 'string') lines.push(`agent: ${policy.agentId}`);
+  if (typeof policy.version === 'number') lines.push(`version: ${policy.version}`);
+  for (const field of POLICY_SET_ORDER) {
+    if (policy[field] !== undefined) lines.push(`${field}: ${formatPolicyValue(policy[field])}`);
+  }
+  return lines.join('\n');
+}
+
+async function runPolicy(client: CliTransport, parsed: ParsedArgs): Promise<CliResult> {
+  const sub = parsed.positionals[0];
+  const agentId = parsed.positionals[1];
+  if (sub !== 'get' && sub !== 'set') {
+    return { exitCode: 2, stdout: '', stderr: `error: policy needs get or set\n${USAGE}\n` };
+  }
+  if (agentId === undefined) {
+    return { exitCode: 2, stdout: '', stderr: `error: policy ${sub} needs an agent id\n${USAGE}\n` };
+  }
+  if (sub === 'get') {
+    if (parsed.positionals.length > 2) {
+      return { exitCode: 2, stdout: '', stderr: `error: policy get takes exactly one agent id\n${USAGE}\n` };
+    }
+    let res: { status: number; body: unknown };
+    try {
+      res = await client.get(`/v1/policies/${encodeURIComponent(agentId)}`);
+    } catch (err) {
+      return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+    }
+    if (res.status === 200 && isRecord(res.body)) {
+      if (parsed.json) return { exitCode: 0, stdout: `${JSON.stringify(res.body, null, 2)}\n`, stderr: '' };
+      return { exitCode: 0, stdout: `${formatPolicy(res.body)}\n`, stderr: '' };
+    }
+    return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+  }
+  // set: parse every override before touching the API.
+  const rawOverrides = parsed.positionals.slice(2);
+  if (rawOverrides.length === 0) {
+    return { exitCode: 2, stdout: '', stderr: `error: policy set needs at least one field=value\n${USAGE}\n` };
+  }
+  const overrides: PolicyOverride[] = [];
+  for (const raw of rawOverrides) {
+    const parsedOverride = parsePolicyOverride(raw);
+    if ('error' in parsedOverride) {
+      return { exitCode: 2, stdout: '', stderr: `error: ${parsedOverride.error}\n${USAGE}\n` };
+    }
+    overrides.push(parsedOverride);
+  }
+  let current: { status: number; body: unknown };
+  try {
+    current = await client.get(`/v1/policies/${encodeURIComponent(agentId)}`);
+  } catch (err) {
+    return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+  }
+  if (current.status !== 200 || !isRecord(current.body)) {
+    return { exitCode: 1, stdout: '', stderr: `${apiError(current.status, current.body)}\n` };
+  }
+  const merged: Record<string, unknown> = { ...current.body, version: 1, agentId };
+  for (const o of overrides) {
+    if ('clear' in o) delete merged[o.field];
+    else merged[o.field] = o.value;
+  }
+  let res: { status: number; body: unknown };
+  try {
+    res = await client.put(`/v1/policies/${encodeURIComponent(agentId)}`, merged);
+  } catch (err) {
+    return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+  }
+  if (res.status === 200 && isRecord(res.body)) {
+    if (parsed.json) return { exitCode: 0, stdout: `${JSON.stringify(res.body, null, 2)}\n`, stderr: '' };
+    const changes = overrides
+      .map((o) =>
+        'clear' in o ? `  ${o.field}: (cleared)` : `  ${o.field}: ${formatPolicyValue(o.value)}`,
+      )
+      .join('\n');
+    return { exitCode: 0, stdout: `policy updated for ${agentId}:\n${changes}\n`, stderr: '' };
+  }
+  return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+}
+
 /** Run one CLI invocation against a transport. Never throws for API or usage errors. */
 export async function runCli(
   client: CliTransport,
@@ -277,6 +599,10 @@ export async function runCli(
       return runResolve(client, parsed, 'approve');
     case 'deny':
       return runResolve(client, parsed, 'deny');
+    case 'audit':
+      return runAudit(client, parsed);
+    case 'policy':
+      return runPolicy(client, parsed);
     default:
       return { exitCode: 2, stdout: '', stderr: `error: unknown command ${parsed.command}\n${USAGE}\n` };
   }

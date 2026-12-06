@@ -1022,7 +1022,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.51.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.52.0' },
       });
     }
     case 'notifications/initialized':

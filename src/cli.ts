@@ -4,6 +4,9 @@
  *   pnpm cli pending
  *   pnpm cli approve <intent-id> --approver paul
  *   pnpm cli deny <intent-id>
+ *   pnpm cli audit
+ *   pnpm cli policy get <agent-id>
+ *   pnpm cli policy set <agent-id> decisionTtlSeconds=300
  *
  * All the parsing, formatting, and exit-code logic lives in commands.ts
  * and is unit-tested there; this file only builds the real transport

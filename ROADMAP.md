@@ -1535,7 +1535,7 @@ and logs the result in CHANGELOG.md.
     hold-expiry, registry, freeze, unfreeze, tag-check, langchain
     suites still green. The restricted-assets item is complete; the
     next top item is the operator CLI.
-- [ ] **Operator CLI** — operators still hand-roll curl against the
+- [x] **Operator CLI** — operators still hand-roll curl against the
   API for the everyday jobs: list pending holds, approve/deny one,
   verify the audit chain, read/set a policy. Add a small `pnpm cli`
   (stdlib-only, talks to the REST API over localhost, reuses the
@@ -1585,6 +1585,61 @@ and logs the result in CHANGELOG.md.
     passed 133 checks on re-run against a booted API, no product code
     at fault. Remainder: audit-chain verification and policy read/set
     as CLI commands.
+  - [x] 2026-12-06 — v0.52.0 audit verification + policy read/set
+    (slice 2, item complete): `audit [--limit <n>]` (default 50,
+    1..500) reports the server's verdict on the whole retained chain
+    AND the CLI's own recomputation of every hash in the returned
+    tail — `verifyChain` over the entries reversed to ascending seq
+    and anchored at the oldest returned entry's `prevHash` (GENESIS
+    for a full chain, the archive head hash after a retention prune —
+    the same anchor the server uses), so a pruned chain still
+    verifies; either check failing is exit 1 with the broken seq
+    named (`INVALID (server verdict)` vs `INVALID (local recompute)`),
+    and `--json` carries both verdicts plus `localBrokenSeq`. `policy
+    get <agentId>` prints the live policy (identity first, then
+    fields in a stable order, lists comma-joined, objects compact
+    JSON); `policy set <agentId> field=value ...` is read-modify-write
+    — GET the live policy, apply the overrides, PUT the merged policy
+    back with `version: 1` and the target `agentId` forced (a GET of
+    an agent with no stored policy returns the `*` default, so the
+    force is what makes the PUT land on the right agent). Value
+    shapes: integers for the numeric fields, decimal strings passed
+    through for the qty fields, JSON arrays or comma-separated lists
+    for the destination/roster fields, a JSON object for
+    `rateLimitKindLimits`, and an empty value clears an optional
+    field (a required field cannot be cleared — usage error). Unknown
+    fields, missing `=`, and non-integer numbers are usage errors
+    (exit 2) before any request is sent; server-side validation
+    (half rate-limit pairs, bad regexes) still surfaces as the
+    server's 400. The transport gained `put()` on `CliTransport` /
+    `CliClient`; no new route or tool, so the OpenAPI spec is
+    unchanged (the drift test covers it). `initialize` now reports
+    server version 0.52.0 (`src/mcp.ts`, `package.json`,
+    `langchain_rvn/pyproject.toml`); README "Operator CLI" section
+    rewritten around the four jobs. Verified by extending
+    `pnpm test:cli` (now 102 checks: audit units — a real
+    `makeChainedEntry` chain, server-invalid vs locally-broken, the
+    empty chain, malformed entries, `--limit` parsing and the
+    limit=50 default; policy units — get formatting, the full
+    read-modify-write with the PUT body asserted, every value shape,
+    unknown fields, bad integers, clearing, and the PUT 400; plus
+    booted-API integrations — audit on a live chain and `--limit 2`,
+    policy get/set round-tripping a real TTL change with the allowlist
+    untouched, a bad field exiting 2, and the auth-on leg extended
+    with keyless audit/policy 401s and an operator-key audit); demo,
+    mcp-smoke, approvals, telegram-callback, simulate, reissue,
+    subasset, unique, presets, anomaly, store, archive, migrations,
+    partition, webhooks, ratelimit, metrics, prometheus, quorum, auth,
+    mcp-auth, openapi, docs, hold-aging, policy-history, funding,
+    funding-gate, miner-fee, wallet, guardrail, wallets,
+    per-address-assets, agent-wallets, hold-expiry, registry, freeze,
+    unfreeze, tag-check, tag-assign, langchain suites still green.
+    One test finding, not product code: the auth-on leg's "fresh" API
+    already held 4 audit entries at operator-audit time — the four
+    AUTH_FAILED entries from the keyless/wrong-key 401s earlier in
+    the leg — so the check now asserts the valid pattern instead of
+    0 entries. The operator CLI item is complete; the next top item
+    is IPFS metadata verification for issue intents.
 - [ ] **IPFS metadata verification for issue intents** — `ipfsHash` is
   accepted blind today: an agent can mint an asset pointing at a hash
   that resolves to nothing (or to the wrong content) and only find
