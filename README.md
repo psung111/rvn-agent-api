@@ -199,6 +199,35 @@ with a 502. A hold that became unfundable while it waited is caught the
 same way at approval time: approving it returns 403 with the funding
 DENY, audited as a decision with `atApproval: true`, and the hold ends.
 
+## IPFS metadata verification
+
+`ipfsHash` used to be accepted blind: an agent could mint an asset
+pointing at a hash that resolves to nothing (or to the wrong content)
+and only find out later. When a gateway is configured
+(`RVN_IPFS_GATEWAY_URL`, e.g. `https://ipfs.io/ipfs/` — unset means
+verification is off and behavior is unchanged), the hash is verified at
+simulate and submit time, in the same gate position as the funding
+check: the gateway is asked for the hash, and — when the caller also
+supplies `expectedSha256` (a 64-character hex digest; a malformed value
+is a 400) — the fetched content is SHA-256 hashed and compared. The
+verdict is reported in a `metadata` object (`ipfsHash`, `verified`,
+`gateway`, `sha256`, `expectedSha256`, `reasonCode`, `reason`, `error`),
+shaped like the `funding` object. A gateway 404 means the hash does not
+resolve, so a policy ALLOW becomes a DENY with
+`IPFS_METADATA_UNRESOLVABLE`; a digest mismatch becomes a DENY with
+`IPFS_METADATA_MISMATCH`. Any other gateway failure — a 500, a timeout
+(`RVN_IPFS_TIMEOUT_MS`, default 5000, clamped 100–60000), a network
+error, or a body over `RVN_IPFS_MAX_BYTES` (default 10 MiB) — is
+`verified: null` (unknown, not denied): a flaky gateway never flips an
+ALLOW into a DENY. The check runs only on ALLOW, only for intents that
+carry a hash (issue / sub-asset / unique via `ipfsHash`, reissue via
+`newIpfsHash`), and only with a read-only gateway GET; a policy DENY or
+hold is reported as-is and carries no `metadata` object. `/v1/health`
+reports `ipfs: { enabled, gateway, timeoutMs }`. The MCP
+`simulate_intent` / issue tools and the LangChain client and tools
+accept `ipfsHash` / `newIpfsHash` / `expectedSha256` and surface the
+verdict the same way.
+
 ## Restricted assets — freeze / unfreeze
 
 `POST /v1/assets/freeze` freezes an address for a restricted asset

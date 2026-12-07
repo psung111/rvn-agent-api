@@ -55,16 +55,24 @@ def build_tools(client: RvnApiClient) -> list:
         units: int = 0,
         reissuable: bool = True,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> str:
         """Issue a new Ravencoin root asset, policy-gated. qty is a base-unit
         decimal string (whole units at units=0). Returns the intent and its
         decision: ALLOW (with txid), REQUIRE_APPROVAL (held intent id), or
         DENY with reason codes. Funding gate: a policy ALLOW the wallet
         cannot fund (too little RVN for the 500 RVN issuance fee) comes back
-        as DENY with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        as DENY with INSUFFICIENT_RVN_BALANCE instead of executing. IPFS
+        metadata gate: when a gateway is configured, a policy ALLOW whose
+        ipfs_hash does not resolve through it (or whose fetched content
+        misses expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH instead of
+        minting against a dead hash."""
         try:
             return _dump(
-                client.issue_asset(name, qty, to_address, units, reissuable, ipfs_hash)
+                client.issue_asset(
+                    name, qty, to_address, units, reissuable, ipfs_hash, expected_sha256
+                )
             )
         except RvnApiError as err:
             return _error(err)
@@ -77,16 +85,28 @@ def build_tools(client: RvnApiClient) -> list:
         reissuable: Optional[bool] = None,
         new_units: Optional[int] = None,
         new_ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> str:
         """Reissue an existing reissuable asset, growing its supply.
         Policy-gated exactly like an issue. new_ipfs_hash requires new_units
         (ravend params are positional). Funding gate: a policy ALLOW the
         wallet cannot fund (too little RVN for the 100 RVN fee) comes back
-        as DENY with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        as DENY with INSUFFICIENT_RVN_BALANCE instead of executing. IPFS
+        metadata gate: when a gateway is configured, a policy ALLOW whose
+        new_ipfs_hash does not resolve through it (or whose fetched content
+        misses expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH instead of
+        minting against a dead hash."""
         try:
             return _dump(
                 client.reissue_asset(
-                    name, qty, to_address, reissuable, new_units, new_ipfs_hash
+                    name,
+                    qty,
+                    to_address,
+                    reissuable,
+                    new_units,
+                    new_ipfs_hash,
+                    expected_sha256,
                 )
             )
         except RvnApiError as err:
@@ -100,15 +120,23 @@ def build_tools(client: RvnApiClient) -> list:
         units: int = 0,
         reissuable: bool = True,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> str:
         """Issue a sub-asset under an existing parent (name like
         PARENT/CHILD, nested PARENT/CHILD/GRAND works). Policy-gated exactly
         like an issue; the parent must exist. Funding gate: a policy ALLOW
         the wallet cannot fund (too little RVN for the 100 RVN fee) comes
-        back as DENY with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        back as DENY with INSUFFICIENT_RVN_BALANCE instead of executing.
+        IPFS metadata gate: when a gateway is configured, a policy ALLOW
+        whose ipfs_hash does not resolve through it (or whose fetched
+        content misses expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH instead of
+        minting against a dead hash."""
         try:
             return _dump(
-                client.issue_subasset(name, qty, to_address, units, reissuable, ipfs_hash)
+                client.issue_subasset(
+                    name, qty, to_address, units, reissuable, ipfs_hash, expected_sha256
+                )
             )
         except RvnApiError as err:
             return _error(err)
@@ -118,14 +146,20 @@ def build_tools(client: RvnApiClient) -> list:
         name: str,
         to_address: str,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> str:
         """Issue a unique asset (Ravencoin NFT) named ROOT#TAG under an
         existing root. Singletons: qty is always 1, units 0, never
         reissuable. Funding gate: a policy ALLOW the wallet cannot fund
         (too little RVN for the 5 RVN fee) comes back as DENY with
-        INSUFFICIENT_RVN_BALANCE instead of executing."""
+        INSUFFICIENT_RVN_BALANCE instead of executing. IPFS metadata gate:
+        when a gateway is configured, a policy ALLOW whose ipfs_hash does
+        not resolve through it (or whose fetched content misses
+        expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH instead of
+        minting against a dead hash."""
         try:
-            return _dump(client.issue_unique(name, to_address, ipfs_hash))
+            return _dump(client.issue_unique(name, to_address, ipfs_hash, expected_sha256))
         except RvnApiError as err:
             return _error(err)
 
@@ -211,7 +245,13 @@ def build_tools(client: RvnApiClient) -> list:
 
     @tool
     def simulate_intent(
-        op: str, asset_name: str, qty: str, destination: str
+        op: str,
+        asset_name: str,
+        qty: str,
+        destination: str,
+        ipfs_hash: Optional[str] = None,
+        new_ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> str:
         """Dry-run an intent through the policy engine and return the
         decision it WOULD get (ALLOW / REQUIRE_APPROVAL / DENY with reason
@@ -222,10 +262,25 @@ def build_tools(client: RvnApiClient) -> list:
         INSUFFICIENT_RVN_BALANCE and a funding object — the requirement
         includes the estimated miner fee (issuance fee plus miner fee for
         a supply-creating op; asset qty plus the miner fee as a second
-        RVN leg for a transfer). Always simulate
+        RVN leg for a transfer). IPFS metadata: when a gateway is
+        configured and the intent carries an ipfs hash (ipfs_hash for
+        issue / subasset / unique, new_ipfs_hash for reissue), a dead hash
+        or a digest mismatch (expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a metadata
+        object. Always simulate
         before acting when unsure."""
         try:
-            return _dump(client.simulate_intent(op, asset_name, qty, destination))
+            return _dump(
+                client.simulate_intent(
+                    op,
+                    asset_name,
+                    qty,
+                    destination,
+                    ipfs_hash=ipfs_hash,
+                    new_ipfs_hash=new_ipfs_hash,
+                    expected_sha256=expected_sha256,
+                )
+            )
         except RvnApiError as err:
             return _error(err)
 

@@ -60,9 +60,10 @@
     "test:agent-wallets": "tsx demo/per-agent-ravend-wallet-test.ts",
     "test:cli": "tsx demo/cli-test.ts",
     "test:hold-expiry": "tsx demo/hold-expiry-test.ts",
+    "test:ipfs": "tsx demo/ipfs-test.ts",
     "test:registry": "tsx demo/registry-indexer-test.ts",
     "registry:seed": "tsx src/registry/seed-cli.ts",
     "registry:index": "tsx src/registry/index-cli.ts"
   },
-  "version": "0.52.0"
+  "version": "0.53.0"
 }

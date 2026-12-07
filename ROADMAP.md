@@ -1648,6 +1648,50 @@ and logs the result in CHANGELOG.md.
   content against an expected digest), reporting the verdict in the
   `funding`-style object, so a dead hash holds or denies instead of
   minting.
+  - [x] 2026-12-07 — v0.53.0 IPFS metadata verification (slice 1, item
+    partial): new `src/policy/ipfs.ts` — `ipfsConfigFromEnv()` (lenient:
+    `RVN_IPFS_GATEWAY_URL` enables verification, http(s) only, trailing
+    slash normalized; `RVN_IPFS_TIMEOUT_MS`, default 5000, clamped
+    100..60000; `RVN_IPFS_MAX_BYTES`, default 10 MiB, clamped 1 KiB..100
+    MiB; anything malformed falls back, never a startup crash),
+    `ipfsHashFor()` (issue / sub-asset / unique read `execParams.ipfsHash`,
+    reissue reads `execParams.newIpfsHash`, every other kind carries no
+    hash), `checkIpfsMetadata()` (one gateway GET with an injectable
+    fetcher; 2xx verifies and SHA-256s the fetched bytes, a 404 fails as
+    `IPFS_METADATA_UNRESOLVABLE`, a digest mismatch against the caller's
+    `expectedSha256` fails as `IPFS_METADATA_MISMATCH`, and any other
+    gateway status, timeout, network error, or over-large body degrades
+    to `verified: null` — unknown, never a denial — exactly like the
+    funding check's `funded: null`), and `applyIpfsMetadataCheck()`
+    (a definitive failure flips an ALLOW into a DENY carrying only the
+    metadata reason code). New optional `expectedSha256` on the intent's
+    `execParams` (64 hex chars; a malformed value is a 400 on the issue /
+    reissue / sub-asset / unique routes and on simulate). The gate sits
+    in the same position as the funding gate: it runs in `submit()` after
+    funding, only while the decision is still ALLOW and only when a
+    gateway is configured and the intent carries a hash, before the
+    decision is stored and audited, so the audit trail carries one
+    DECISION entry with the final verdict (403 with the `metadata`
+    object in the body); `simulate` runs it the same way after funding
+    and reports the `metadata` object. `/v1/health` reports
+    `ipfs: { enabled, gateway, timeoutMs }`. No new route or tool: the
+    MCP `simulate_intent` / issue tools and the LangChain client methods
+    + tools (35 tools — count unchanged) accept `ipfsHash` /
+    `newIpfsHash` / `expectedSha256` and forward them, and the OpenAPI
+    spec gained the two reason codes plus the `metadata` object on the
+    simulate response (the drift test covers them). With no gateway
+    configured verification never runs and behavior is unchanged — the
+    demo loop and every existing suite pass untouched. Verified with new
+    `pnpm test:ipfs` (`demo/ipfs-test.ts`, 61 checks: config parsing,
+    hash extraction, sha256 validation, stub-fetcher check units incl.
+    every degradation path, and booted-API integrations against a local
+    stub gateway — simulate verdicts per path, zero side effects, the
+    submit gate refusing a dead hash and executing a good one, the
+    reissue mirror, and a gateway-less API executing a dead-hash issue
+    unchanged). Remainder: re-check at approval time (a hold whose hash
+    was unverifiable at submit — gateway down — gets a definitive answer
+    before it can execute), mirroring the funding gate's approval-time
+    re-check (v0.37.0).
 
 ## Done
 

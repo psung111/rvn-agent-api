@@ -90,7 +90,7 @@ const TOOLS: ToolDef[] = [
   {
     name: 'issue_asset',
     description:
-      'Issue a new Ravencoin asset through the policy engine. Returns the policy decision (ALLOW/DENY/REQUIRE_APPROVAL) and, when executed, the txid. Nothing touches chain: the node is a mock unless RVN is wired live. Funding gate: a policy ALLOW the wallet cannot fund (too little RVN for the 500 RVN issuance fee) is refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+      'Issue a new Ravencoin asset through the policy engine. Returns the policy decision (ALLOW/DENY/REQUIRE_APPROVAL) and, when executed, the txid. Nothing touches chain: the node is a mock unless RVN is wired live. Funding gate: a policy ALLOW the wallet cannot fund (too little RVN for the 500 RVN issuance fee) is refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: when a gateway is configured, a policy ALLOW whose ipfsHash does not resolve through it (or whose fetched content misses expectedSha256) is refused with a 403 DENY (IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -101,6 +101,7 @@ const TOOLS: ToolDef[] = [
         units: { type: 'number', description: 'Decimal places (default 0)' },
         reissuable: { type: 'boolean', description: 'Whether the asset can be reissued (default true)' },
         ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
       },
       required: ['name', 'qty', 'toAddress'],
     },
@@ -114,7 +115,10 @@ const TOOLS: ToolDef[] = [
       'issue budget, approval threshold, and destination allowlist — with the asset-name pattern ' +
       'applied to every slash-separated segment. Fails on an unknown parent asset. Funding gate: ' +
       'a policy ALLOW the wallet cannot fund (too little RVN for the 100 RVN fee) is refused ' +
-      'with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+      'with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: ' +
+      'when a gateway is configured, a policy ALLOW whose ipfsHash does not resolve through it ' +
+      '(or whose fetched content misses expectedSha256) is refused with a 403 DENY ' +
+      '(IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -125,6 +129,7 @@ const TOOLS: ToolDef[] = [
         units: { type: 'number', description: 'Decimal places (default 0)' },
         reissuable: { type: 'boolean', description: 'Whether the sub-asset can be reissued (default true)' },
         ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the sub-asset' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
       },
       required: ['name', 'qty', 'toAddress'],
     },
@@ -139,7 +144,10 @@ const TOOLS: ToolDef[] = [
       'applied to the root and the tag checked separately. A unique asset is a singleton ' +
       '(amount 1, units 0, never reissuable), so qty is fixed at 1. Fails on an unknown root asset. ' +
       'Funding gate: a policy ALLOW the wallet cannot fund (too little RVN for the 5 RVN fee) ' +
-      'is refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+      'is refused with a 403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: ' +
+      'when a gateway is configured, a policy ALLOW whose ipfsHash does not resolve through it ' +
+      '(or whose fetched content misses expectedSha256) is refused with a 403 DENY ' +
+      '(IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,6 +156,7 @@ const TOOLS: ToolDef[] = [
         agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
         qty: { type: 'string', description: 'Must be "1" when given (default 1 — unique assets are singletons)' },
         ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the unique asset' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
       },
       required: ['name', 'toAddress'],
     },
@@ -252,7 +261,10 @@ const TOOLS: ToolDef[] = [
       'budget, approval threshold, destination allowlist, and asset-name pattern. Returns the policy ' +
       'decision and, when executed, the txid. Fails on a non-reissuable or unknown asset. Funding gate: ' +
       'a policy ALLOW the wallet cannot fund (too little RVN for the 100 RVN fee) is refused with a ' +
-      '403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing.',
+      '403 DENY (INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: when a gateway ' +
+      'is configured, a policy ALLOW whose newIpfsHash does not resolve through it (or whose fetched ' +
+      'content misses expectedSha256) is refused with a 403 DENY (IPFS_METADATA_UNRESOLVABLE / ' +
+      'IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -263,6 +275,7 @@ const TOOLS: ToolDef[] = [
         reissuable: { type: 'boolean', description: 'Flip the reissuable flag on this reissue (optional)' },
         newUnits: { type: 'number', description: 'Replace the decimal places, 0..8 (optional)' },
         newIpfsHash: { type: 'string', description: 'Replace the IPFS/Txid hash; requires newUnits (optional)' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content newIpfsHash should resolve to' },
       },
       required: ['name', 'qty', 'toAddress'],
     },
@@ -294,7 +307,12 @@ const TOOLS: ToolDef[] = [
       '(asset balance too low for a transfer, or too little RVN for the issuance fee plus the ' +
       'estimated miner fee) comes ' +
       'back as DENY with INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE, with a `funding` ' +
-      'object carrying the requirement and the balance seen. Use it to check an action before committing to it.',
+      'object carrying the requirement and the balance seen. IPFS metadata: when a gateway is ' +
+      'configured and the intent carries an ipfs hash (ipfsHash for issue / subasset / unique, ' +
+      'newIpfsHash for reissue), the hash is verified to resolve through the gateway — and, when ' +
+      'expectedSha256 is given, the fetched content is hashed and compared. A dead hash or a ' +
+      'digest mismatch comes back as DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH, ' +
+      'with a `metadata` object carrying the verdict. Use it to check an action before committing to it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -305,6 +323,9 @@ const TOOLS: ToolDef[] = [
         qty: { type: 'string', description: 'Quantity in base units (decimal string)' },
         destination: { type: 'string', description: 'Destination address (issue also accepts toAddress)' },
         toAddress: { type: 'string', description: 'Alias for destination on issue' },
+        ipfsHash: { type: 'string', description: 'IPFS/Txid hash to verify (issue / subasset / unique)' },
+        newIpfsHash: { type: 'string', description: 'Replacement IPFS/Txid hash to verify (reissue)' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content the hash should resolve to' },
       },
       required: ['op', 'qty'],
     },
@@ -694,6 +715,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           units: args.units,
           reissuable: args.reissuable,
           ipfsHash: args.ipfsHash,
+          expectedSha256: args.expectedSha256,
         }),
       });
       const b = body as { decision?: { kind?: string } };
@@ -709,6 +731,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           qty: args.qty,
           toAddress: args.toAddress,
           ipfsHash: args.ipfsHash,
+          expectedSha256: args.expectedSha256,
         }),
       });
       const b = body as { decision?: { kind?: string } };
@@ -782,6 +805,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           reissuable: args.reissuable,
           newUnits: args.newUnits,
           newIpfsHash: args.newIpfsHash,
+          expectedSha256: args.expectedSha256,
         }),
       });
       const b = body as { decision?: { kind?: string } };
@@ -813,6 +837,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           units: args.units,
           reissuable: args.reissuable,
           ipfsHash: args.ipfsHash,
+          expectedSha256: args.expectedSha256,
         }),
       });
       const b = body as { decision?: { kind?: string } };
@@ -832,6 +857,9 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           qty: args.qty,
           destination: args.destination,
           toAddress: args.toAddress,
+          ipfsHash: args.ipfsHash,
+          newIpfsHash: args.newIpfsHash,
+          expectedSha256: args.expectedSha256,
         }),
       });
       const b = body as { decision?: { kind?: string } };
@@ -1022,7 +1050,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.52.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.53.0' },
       });
     }
     case 'notifications/initialized':

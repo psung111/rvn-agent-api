@@ -34,6 +34,11 @@ export const REASON_CODES = [
   // DENY (funding — simulate, real submits, and approval time, when a policy ALLOW cannot be paid for)
   'INSUFFICIENT_ASSET_BALANCE',
   'INSUFFICIENT_RVN_BALANCE',
+  // DENY (IPFS metadata — simulate and real submits, when a policy ALLOW's
+  // ipfs hash does not resolve through the configured gateway, or the
+  // fetched content misses the expected sha256)
+  'IPFS_METADATA_UNRESOLVABLE',
+  'IPFS_METADATA_MISMATCH',
   // DENY from the server gates (not the evaluator)
   'RATE_LIMIT_EXCEEDED',
   // Approval-path outcomes, recorded on the resolved decision
@@ -48,7 +53,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.52.0',
+    version: '0.53.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -271,7 +276,11 @@ export const openApiDocument = {
           'rate-limit bucket returns 429 with a DENY decision; a node failure returns 502. ' +
           'Funding gate (v0.37.0): a policy ALLOW the wallet cannot fund is refused ' +
           'before execution (403 DENY with INSUFFICIENT_ASSET_BALANCE / ' +
-          'INSUFFICIENT_RVN_BALANCE and a `funding` object) instead of failing at the node.',
+          'INSUFFICIENT_RVN_BALANCE and a `funding` object) instead of failing at the node. ' +
+          'IPFS metadata gate (v0.53.0): when a gateway is configured, a policy ALLOW ' +
+          'whose `ipfsHash` does not resolve through it (or whose fetched content misses ' +
+          '`expectedSha256`) is refused the same way (403 DENY with ' +
+          'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` object).',
         requestBody: {
           required: true,
           content: {
@@ -287,6 +296,7 @@ export const openApiDocument = {
                   units: { type: 'integer', description: 'Decimal places (default 0).' },
                   reissuable: { type: 'boolean', description: 'Whether the asset stays reissuable (default true).' },
                   ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset.' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
                 },
               },
             },
@@ -312,7 +322,9 @@ export const openApiDocument = {
           'destination allowlist, asset-name pattern). Optional extras: `reissuable` flips the ' +
           'reissuable flag, `newUnits` (0–8) replaces the decimal places, `newIpfsHash` replaces the ' +
           'IPFS/Txid hash — ravend\'s params are positional, so `newUnits` is required when ' +
-          '`newIpfsHash` is set. Unknown asset: 502.',
+          '`newIpfsHash` is set. Unknown asset: 502. When a gateway is configured, the new hash ' +
+          'is verified to resolve at submit time (IPFS_METADATA_UNRESOLVABLE on a dead hash), ' +
+          'and `expectedSha256` (64 hex chars) checks the fetched content against a digest.',
         requestBody: {
           required: true,
           content: {
@@ -328,6 +340,7 @@ export const openApiDocument = {
                   reissuable: { type: 'boolean', description: 'Flip the reissuable flag.' },
                   newUnits: { type: 'integer', minimum: 0, maximum: 8, description: 'Replace the decimal places (0–8). Required when newIpfsHash is set.' },
                   newIpfsHash: { type: 'string', description: 'Replace the IPFS/Txid hash.' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content newIpfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
                 },
               },
             },
@@ -351,7 +364,9 @@ export const openApiDocument = {
         description:
           'Policy-gated like an issue, except the asset-name pattern is applied to every ' +
           'slash-separated segment. The name must contain `/` (PARENT/SUB; nested PARENT/CHILD/GRAND ' +
-          'works when the immediate parent exists). Unknown parent: 502.',
+          'works when the immediate parent exists). Unknown parent: 502. When a gateway is configured, ' +
+          'an `ipfsHash` is verified to resolve at submit time, and `expectedSha256` (64 hex chars) ' +
+          'checks the fetched content against a digest.',
         requestBody: {
           required: true,
           content: {
@@ -367,6 +382,7 @@ export const openApiDocument = {
                   units: { type: 'integer', description: 'Decimal places (default 0).' },
                   reissuable: { type: 'boolean', description: 'Whether the sub-asset stays reissuable (default true).' },
                   ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the sub-asset.' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
                 },
               },
             },
@@ -391,7 +407,9 @@ export const openApiDocument = {
           'Policy-gated like an issue, except the name is ROOT#TAG, the root must exist, and the ' +
           'asset is a singleton: qty is fixed at 1 (omit it, or pass "1" — anything else is a 400), ' +
           'units are 0, and the asset is never reissuable. The root may itself be a sub-asset ' +
-          '(ART/DAVINCI#MONALISA). Unknown root: 502.',
+          '(ART/DAVINCI#MONALISA). Unknown root: 502. When a gateway is configured, an `ipfsHash` ' +
+          'is verified to resolve at submit time, and `expectedSha256` (64 hex chars) checks the ' +
+          'fetched content against a digest.',
         requestBody: {
           required: true,
           content: {
@@ -405,6 +423,7 @@ export const openApiDocument = {
                   toAddress: { type: 'string', description: 'Destination address.' },
                   agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
                   ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset.' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
                 },
               },
             },
@@ -962,7 +981,14 @@ export const openApiDocument = {
           'DENY with INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE, with the `funding` ' +
           'object carrying the requirement and the balance seen. When the node cannot estimate a ' +
           'fee rate the check degrades to the issuance fee / asset qty alone. A policy DENY or hold carries no ' +
-          '`funding` object.',
+          '`funding` object. IPFS metadata (v0.53.0): when a gateway is configured and the intent ' +
+          'carries an ipfs hash (`ipfsHash` for issue / subasset / unique, `newIpfsHash` for reissue), ' +
+          'the hash is verified to resolve through the gateway — and, when `expectedSha256` is given, ' +
+          'the fetched content is hashed and compared. A dead hash (gateway 404) or a digest mismatch ' +
+          'turns the ALLOW into a DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH, with ' +
+          'the `metadata` object carrying the verdict; a gateway that cannot answer leaves the ALLOW ' +
+          'untouched (`verified: null`). With no gateway configured the check never runs and no ' +
+          '`metadata` object appears.',
         requestBody: {
           required: true,
           content: {
@@ -978,6 +1004,9 @@ export const openApiDocument = {
                   destination: { type: 'string', description: 'Destination address (alias: toAddress).' },
                   toAddress: { type: 'string', description: 'Alias for destination.' },
                   agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
+                  ipfsHash: { type: 'string', description: 'IPFS/Txid hash to verify (issue / subasset / unique).' },
+                  newIpfsHash: { type: 'string', description: 'Replacement IPFS/Txid hash to verify (reissue).' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content the hash should resolve to. A malformed value is a 400.' },
                 },
               },
             },
@@ -1025,6 +1054,24 @@ export const openApiDocument = {
                             error: { type: 'string', description: 'Node error message when the fee rate could not be read.' },
                           },
                         },
+                      },
+                    },
+                    metadata: {
+                      type: 'object',
+                      description:
+                        'Present only when the policy decision was ALLOW, the intent carries an ipfs hash, ' +
+                        'and a gateway is configured: the IPFS metadata check that ran (read-only gateway ' +
+                        'GET). `verified: false` flips the decision to DENY; `verified: null` means the ' +
+                        'gateway could not answer and the ALLOW stands.',
+                      properties: {
+                        ipfsHash: { type: 'string', nullable: true, description: 'The hash that was verified, or null when the intent carries none.' },
+                        verified: { type: 'boolean', nullable: true, description: 'True when the hash resolved (and matched the expected digest, when one was given), false on a definitive failure, null when unknown.' },
+                        gateway: { type: 'string', nullable: true, description: 'Gateway base URL the check used, or null when verification is disabled.' },
+                        sha256: { type: 'string', description: 'SHA-256 hex of the fetched content, when content was fetched.' },
+                        expectedSha256: { type: 'string', description: 'Expected digest the content was compared against, when one was given.' },
+                        reasonCode: { type: 'string', enum: ['IPFS_METADATA_UNRESOLVABLE', 'IPFS_METADATA_MISMATCH'], description: 'Reason code reported when verified is false.' },
+                        reason: { type: 'string', description: 'Human-readable reason for the verdict.' },
+                        error: { type: 'string', description: 'Gateway / fetch error message when the check could not answer.' },
                       },
                     },
                     note: { type: 'string' },
@@ -1679,8 +1726,9 @@ export const openApiDocument = {
               'WITHIN_POLICY (ALLOW); DESTINATION_NOT_ALLOWLISTED / ABOVE_APPROVAL_THRESHOLD / ' +
               'ANOMALY_SUSPECTED / QUORUM_REQUIRED (holds); DESTINATION_BLOCKED / ASSET_NAME_REJECTED / ' +
               'NON_POSITIVE_QTY / ISSUE_CAP_EXCEEDED / DAILY_ISSUE_BUDGET_EXCEEDED / TRANSFER_CAP_EXCEEDED / ' +
-              'RATE_LIMIT_EXCEEDED / INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE (denies — ' +
-              'the last two are simulate-only, when a policy ALLOW cannot be funded); ' +
+              'RATE_LIMIT_EXCEEDED / INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE / ' +
+              'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH (denies — ' +
+              'the funding and IPFS codes flip a policy ALLOW at simulate / submit time); ' +
               'DENIED_BY_OWNER / APPROVED (approval-path outcomes).',
           },
           decidedAtMs: { type: 'integer', description: 'Epoch ms when the decision was made.' },
@@ -1941,6 +1989,15 @@ export const openApiDocument = {
               configured: { type: 'boolean' },
               endpoints: { type: 'integer' },
               retry: { type: 'object', additionalProperties: true },
+            },
+          },
+          ipfs: {
+            type: 'object',
+            description: 'IPFS metadata verification (v0.53.0): whether issue intents\' ipfs hashes are verified against a gateway at submit/simulate time.',
+            properties: {
+              enabled: { type: 'boolean' },
+              gateway: { type: 'string', nullable: true, description: 'Gateway base URL, or null when verification is disabled.' },
+              timeoutMs: { type: 'integer', description: 'Gateway request timeout in ms.' },
             },
           },
           wallets: {

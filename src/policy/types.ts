@@ -31,6 +31,10 @@ export interface RvnIntent {
     reissuable?: boolean;
     /** issue: IPFS/Txid hash attached to the asset */
     ipfsHash?: string;
+    /** issue/reissue/subasset/unique: expected SHA-256 hex of the content
+        the ipfs hash should resolve to (v0.53.0) — verified at submit/simulate
+        time when a gateway is configured; never sent to the node. */
+    expectedSha256?: string;
     /** reissue: replace the asset's decimal places (0..8) */
     newUnits?: number;
     /** reissue: replace the asset's IPFS/Txid hash */

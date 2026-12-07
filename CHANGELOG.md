@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-07 — v0.53.0 (IPFS metadata verification, slice 1 — item partial)
+
+- IPFS metadata verification: `ipfsHash` is no longer accepted blind
+  when a gateway is configured. New `src/policy/ipfs.ts` —
+  `ipfsConfigFromEnv()` (lenient: `RVN_IPFS_GATEWAY_URL` enables
+  verification, http(s) only, trailing slash normalized;
+  `RVN_IPFS_TIMEOUT_MS`, default 5000, clamped 100..60000;
+  `RVN_IPFS_MAX_BYTES`, default 10 MiB, clamped 1 KiB..100 MiB;
+  anything malformed falls back, never a startup crash),
+  `ipfsHashFor()` (issue / sub-asset / unique read
+  `execParams.ipfsHash`, reissue reads `execParams.newIpfsHash`, every
+  other kind carries no hash), `checkIpfsMetadata()` (one gateway GET
+  with an injectable fetcher; a 2xx verifies the hash resolves and
+  SHA-256s the fetched bytes, a 404 fails as
+  `IPFS_METADATA_UNRESOLVABLE`, a digest mismatch against the caller's
+  `expectedSha256` fails as `IPFS_METADATA_MISMATCH`, and any other
+  gateway status, timeout, network error, or over-large body degrades to
+  `verified: null` — unknown, never a denial — exactly like the funding
+  check's `funded: null`), and `applyIpfsMetadataCheck()` (a definitive
+  failure flips an ALLOW into a DENY carrying only the metadata reason
+  code). New optional `expectedSha256` on the intent's `execParams`
+  (64 hex chars; a malformed value is a 400 on the issue / reissue /
+  sub-asset / unique routes and on simulate). The gate sits in the same
+  position as the funding gate: it runs in `submit()` after funding,
+  only while the decision is still ALLOW and only when a gateway is
+  configured and the intent carries a hash, before the decision is stored
+  and audited, so the audit trail carries one DECISION entry with the
+  final verdict (403 with the `metadata` object in the body); `simulate`
+  runs it the same way after funding and reports the `metadata` object.
+  `/v1/health` reports `ipfs: { enabled, gateway, timeoutMs }`.
+- No new route or tool: the MCP `simulate_intent` / issue tools and the
+  LangChain client methods + tools (35 tools — count unchanged) accept
+  `ipfsHash` / `newIpfsHash` / `expectedSha256` and forward them, and the
+  OpenAPI spec gained the two reason codes plus the `metadata` object on
+  the simulate response (the drift test covers them). `initialize` now
+  reports server version 0.53.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README gained an "IPFS metadata
+  verification" section.
+- New checks: `pnpm test:ipfs` (`demo/ipfs-test.ts`, 61 checks — config
+  parsing, hash extraction, sha256 validation, stub-fetcher check units
+  incl. every degradation path, and booted-API integrations against a
+  local stub gateway: simulate verdicts per path, zero side effects, the
+  submit gate refusing a dead hash and executing a good one, the reissue
+  mirror, and a gateway-less API executing a dead-hash issue unchanged).
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:tag-check`, `pnpm test:tag-assign`,
+  `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:ipfs` script.
+  No local Postgres on this VM, so the Postgres live legs were skipped
+  (as in recent sessions); the slice needs no migration.
+- Remainder of the IPFS metadata verification item: re-check at
+  approval time (a hold whose hash was unverifiable at submit — gateway
+  down — gets a definitive answer before it can execute), mirroring the
+  funding gate's approval-time re-check (v0.37.0).
+
 ## 2026-12-06 — v0.52.0 (Operator CLI audit + policy, slice 2 — item complete)
 
 - Operator CLI, audit-chain verification and policy read/set: the four

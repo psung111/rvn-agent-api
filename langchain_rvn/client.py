@@ -149,6 +149,7 @@ class RvnApiClient:
         units: int = 0,
         reissuable: bool = True,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
         agent_id: Optional[str] = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -161,6 +162,8 @@ class RvnApiClient:
         }
         if ipfs_hash is not None:
             body["ipfsHash"] = ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/issue", body)
 
     def reissue_asset(
@@ -171,6 +174,7 @@ class RvnApiClient:
         reissuable: Optional[bool] = None,
         new_units: Optional[int] = None,
         new_ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
         agent_id: Optional[str] = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -185,6 +189,8 @@ class RvnApiClient:
             body["newUnits"] = new_units
         if new_ipfs_hash is not None:
             body["newIpfsHash"] = new_ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/reissue", body)
 
     def issue_subasset(
@@ -195,6 +201,7 @@ class RvnApiClient:
         units: int = 0,
         reissuable: bool = True,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
         agent_id: Optional[str] = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -207,6 +214,8 @@ class RvnApiClient:
         }
         if ipfs_hash is not None:
             body["ipfsHash"] = ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/issue-subasset", body)
 
     def issue_unique(
@@ -214,6 +223,7 @@ class RvnApiClient:
         name: str,
         to_address: str,
         ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
         agent_id: Optional[str] = None,
     ) -> dict[str, Any]:
         """Issue a unique asset (``ROOT#TAG``); singletons, qty is always 1."""
@@ -224,6 +234,8 @@ class RvnApiClient:
         }
         if ipfs_hash is not None:
             body["ipfsHash"] = ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/issue-unique", body)
 
     def freeze_asset_address(
@@ -364,6 +376,9 @@ class RvnApiClient:
         qty: Any,
         destination: str,
         agent_id: Optional[str] = None,
+        ipfs_hash: Optional[str] = None,
+        new_ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> dict[str, Any]:
         """Dry-run an intent: returns the decision with zero side effects.
 
@@ -376,18 +391,32 @@ class RvnApiClient:
         estimated miner fee — a freeze, unfreeze, addtag, or removetag needs only the miner fee) comes back as DENY with
         INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE,
         with a ``funding`` object carrying the requirement and the balance
-        seen.
+        seen. IPFS metadata: when a gateway is configured and the intent
+        carries an ipfs hash (``ipfs_hash`` for issue / subasset / unique,
+        ``new_ipfs_hash`` for reissue), the hash is verified to resolve
+        through the gateway — and, when ``expected_sha256`` is given, the
+        fetched content is hashed and compared. A dead hash or a digest
+        mismatch comes back as DENY with IPFS_METADATA_UNRESOLVABLE /
+        IPFS_METADATA_MISMATCH, with a ``metadata`` object carrying the
+        verdict.
         """
+        body: dict[str, Any] = {
+            "op": op,
+            "assetName": asset_name,
+            "qty": _as_qty(qty),
+            "destination": destination,
+            "agentId": agent_id or self.agent_id,
+        }
+        if ipfs_hash is not None:
+            body["ipfsHash"] = ipfs_hash
+        if new_ipfs_hash is not None:
+            body["newIpfsHash"] = new_ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
         return self._call(
             "POST",
             "/v1/intents/simulate",
-            {
-                "op": op,
-                "assetName": asset_name,
-                "qty": _as_qty(qty),
-                "destination": destination,
-                "agentId": agent_id or self.agent_id,
-            },
+            body,
         )
 
     # -- policies / presets ----------------------------------------------

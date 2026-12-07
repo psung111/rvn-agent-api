@@ -28,13 +28,18 @@ import {
 import {
   anomalyConfigFromPolicy,
   applyFunding,
+  applyIpfsMetadataCheck,
   applyPreset,
   checkFunding,
+  checkIpfsMetadata,
   createsSupply,
   defaultPolicy,
   detectAnomalies,
   evaluateIntent,
+  ipfsConfigFromEnv,
+  ipfsHashFor,
   isExpired,
+  isValidSha256Hex,
   newPolicyVersion,
   POLICY_PRESETS,
   policyHistoryLimitFromEnv,
@@ -49,6 +54,7 @@ import {
   type AnomalySignal,
   type Decision,
   type FundingCheck,
+  type IpfsMetadataCheck,
   type PolicyReplacementSource,
   type RateLimitConfig,
   type RvnIntent,
@@ -90,6 +96,11 @@ let store: Store;
 let registry: RegistryStore;
 const approvalNotifier = notifierFromEnv();
 const webhookDispatcher = webhookDispatcherFromEnv();
+// IPFS metadata verification (v0.53.0): when a gateway is configured,
+// an issue intent's ipfs hash is verified to resolve (and to match an
+// expected sha256) at simulate/submit time; unconfigured means the check
+// never runs and behavior is unchanged.
+const ipfs = ipfsConfigFromEnv();
 // Audit retention (v0.24.0): entries older than retentionDays are archived
 // to JSON files with a chain-verification proof by POST /v1/audit/archive.
 const retention = retentionConfigFromEnv();
@@ -139,6 +150,21 @@ function getNode(): RvnNode {
 // One node per process lifetime (mock keeps state; real client is stateless).
 const node = getNode();
 
+/**
+ * Validate an optional expectedSha256 body field (v0.53.0): when present
+ * it must be a 64-character hex digest, or the route answers 400 — a
+ * malformed digest can never silently mint against the wrong content.
+ * The value is lowercased so the check compares case-insensitively.
+ */
+function expectedSha256FromBody(b: Record<string, unknown>): { value: string | undefined; error?: string } {
+  const v = b.expectedSha256;
+  if (v === undefined || v === '') return { value: undefined };
+  if (!isValidSha256Hex(v)) {
+    return { value: undefined, error: 'expectedSha256 must be a 64-character hex string' };
+  }
+  return { value: (v as string).toLowerCase() };
+}
+
 async function main() {
   const app = Fastify({ logger: true });
   store = await storeFromEnv((msg) => app.log.warn(msg));
@@ -185,6 +211,11 @@ async function main() {
     auth.enabled
       ? `api-key auth: enabled (operator key ${auth.operatorKeyHash ? 'configured' : 'not set — admin surface unreachable until RVN_OPERATOR_API_KEY is set'})`
       : 'api-key auth: disabled — every /v1 route is unauthenticated (set RVN_AUTH_ENABLED=true or RVN_OPERATOR_API_KEY to turn it on)',
+  );
+  app.log.info(
+    ipfs.enabled
+      ? `ipfs metadata verification: enabled via ${ipfs.gateway} (timeout ${ipfs.timeoutMs}ms, max ${ipfs.maxBytes} bytes)`
+      : 'ipfs metadata verification: disabled (set RVN_IPFS_GATEWAY_URL to verify ipfs hashes at submit/simulate time)',
   );
 
   /**
@@ -836,6 +867,7 @@ async function main() {
     // (v0.41.0), resolved once here and reused for execution so the fee
     // is debited from the same balance the check saw.
     let funding: FundingCheck | undefined;
+    let metadata: IpfsMetadataCheck | undefined;
     let walletAddress: string | undefined;
     let walletNode: RvnNode = node;
     if (decision.kind === 'ALLOW') {
@@ -843,6 +875,20 @@ async function main() {
       walletAddress = await walletAddressFor(intent.agentId, walletNode);
       funding = await checkFunding(intent, walletNode, walletAddress);
       decision = applyFunding(decision, funding);
+    }
+    // IPFS metadata gate (v0.53.0): the same position as the funding
+    // gate — a policy ALLOW whose ipfs hash does not resolve through the
+    // configured gateway (or whose fetched content misses the expected
+    // sha256) becomes a DENY instead of minting against a dead hash.
+    // Runs only when the decision is still ALLOW after funding, the
+    // intent carries a hash, and a gateway is configured; a gateway that
+    // cannot answer (verified: null) leaves the ALLOW untouched, like
+    // the funding check's funded: null. The gate runs before the
+    // decision is stored and audited, so the audit trail carries one
+    // DECISION entry with the final verdict.
+    if (decision.kind === 'ALLOW' && ipfs.enabled && ipfsHashFor(intent) !== undefined) {
+      metadata = await checkIpfsMetadata(intent, ipfs);
+      decision = applyIpfsMetadataCheck(decision, metadata);
     }
     await store.intents.putIntent(intent);
     await store.intents.putDecision(intent.id, decision);
@@ -913,6 +959,9 @@ async function main() {
       // Present only when the funding gate flipped the ALLOW: the
       // requirement and the balance seen, so the agent knows why.
       ...(funding !== undefined ? { funding } : {}),
+      // Present only when the IPFS gate flipped the ALLOW: the hash, the
+      // gateway verdict, and the fetched digest, so the agent knows why.
+      ...(metadata !== undefined ? { metadata } : {}),
     });
   };
 
@@ -971,6 +1020,14 @@ async function main() {
         configured: webhookDispatcher.enabled,
         endpoints: webhookDispatcher.endpointCount,
         retry: webhookDispatcher.retryOptions,
+      },
+      // IPFS metadata verification (v0.53.0): whether issue intents'
+      // ipfs hashes are verified against a gateway at submit/simulate
+      // time. The gateway URL is config, not a secret.
+      ipfs: {
+        enabled: ipfs.enabled,
+        gateway: ipfs.gateway,
+        timeoutMs: ipfs.timeoutMs,
       },
       registry: {
         assets: registry.count(),
@@ -1112,6 +1169,8 @@ async function main() {
     if (!b.name || !b.qty || !b.toAddress) {
       return reply.code(400).send({ error: 'name, qty and toAddress are required' });
     }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
     const resolved = await resolveAgentId(req, b.agentId);
     if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
     const intent: RvnIntent = {
@@ -1127,6 +1186,8 @@ async function main() {
         units: b.units !== undefined ? Number(b.units) : 0,
         reissuable: !((b.reissuable as unknown) === false || b.reissuable === 'false'),
         ipfsHash: b.ipfsHash,
+        // Verified at submit time when a gateway is configured (v0.53.0).
+        expectedSha256: expected.value,
       },
     };
     return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
@@ -1167,6 +1228,8 @@ async function main() {
         error: 'newUnits is required when newIpfsHash is set (ravend params are positional)',
       });
     }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
     const resolved = await resolveAgentId(req, b.agentId);
     if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
     const intent: RvnIntent = {
@@ -1177,7 +1240,7 @@ async function main() {
       qtyBaseUnits: qty,
       destination: toAddress,
       requestedAtMs: Date.now(),
-      execParams: { reissuable, newUnits, newIpfsHash },
+      execParams: { reissuable, newUnits, newIpfsHash, expectedSha256: expected.value },
     };
     return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
   });
@@ -1206,6 +1269,8 @@ async function main() {
         error: "sub-asset name must contain '/' (PARENT/SUB); use /v1/assets/issue for a root asset",
       });
     }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
     const resolved = await resolveAgentId(req, b.agentId);
     if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
     const intent: RvnIntent = {
@@ -1220,6 +1285,7 @@ async function main() {
         units: b.units !== undefined ? Number(b.units) : 0,
         reissuable: !((b.reissuable as unknown) === false || b.reissuable === 'false'),
         ipfsHash: typeof b.ipfsHash === 'string' ? b.ipfsHash : undefined,
+        expectedSha256: expected.value,
       },
     };
     return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
@@ -1254,6 +1320,8 @@ async function main() {
         error: 'unique assets are singletons — qty must be 1 when given (and defaults to 1)',
       });
     }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
     const resolved = await resolveAgentId(req, b.agentId);
     if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
     const intent: RvnIntent = {
@@ -1266,6 +1334,7 @@ async function main() {
       requestedAtMs: Date.now(),
       execParams: {
         ipfsHash: typeof b.ipfsHash === 'string' ? b.ipfsHash : undefined,
+        expectedSha256: expected.value,
       },
     };
     return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
@@ -1655,6 +1724,18 @@ async function main() {
    * reported as-is — the funding check runs only on ALLOW — and a node
    * that cannot answer leaves the ALLOW untouched (`funded: null`).
    *
+   * IPFS metadata (v0.53.0): when a gateway is configured
+   * (`RVN_IPFS_GATEWAY_URL`) and the intent carries an ipfs hash
+   * (issue / reissue / sub-asset / unique, via `ipfsHash` /
+   * `newIpfsHash`), the hash is verified to resolve through the
+   * gateway — and, when `expectedSha256` is given, the fetched content
+   * is hashed and compared. A dead hash (gateway 404) or a digest
+   * mismatch turns the ALLOW into a DENY with
+   * IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH, and the
+   * `metadata` object carries the verdict; a gateway that cannot answer
+   * leaves the ALLOW untouched (`verified: null`). With no gateway
+   * configured the check never runs and no `metadata` object appears.
+   *
    * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze'|'unfreeze'|'addtag'|'removetag', agentId?,
    *         assetName|name, qty, destination|toAddress }. Quantities are
    * base-unit decimal strings, like the rest of the API. Reissue,
@@ -1694,6 +1775,15 @@ async function main() {
     }
     const resolved = await resolveAgentId(req, b.agentId);
     if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    // IPFS metadata (v0.53.0): a reissue verifies its new hash, every
+    // other hash-carrying op its ipfsHash; the expected digest rides
+    // execParams so the check can compare the fetched content.
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
+    const simIpfsHash =
+      op === 'reissue'
+        ? (typeof b.newIpfsHash === 'string' && b.newIpfsHash ? b.newIpfsHash : undefined)
+        : (typeof b.ipfsHash === 'string' && b.ipfsHash ? b.ipfsHash : undefined);
     const intent: RvnIntent = {
       id: `sim-${randomUUID()}`,
       agentId: resolved.agentId,
@@ -1711,6 +1801,14 @@ async function main() {
       qtyBaseUnits: String(qty),
       destination,
       requestedAtMs: Date.now(),
+      ...(simIpfsHash !== undefined || expected.value !== undefined
+        ? {
+            execParams: {
+              ...(op === 'reissue' ? { newIpfsHash: simIpfsHash } : { ipfsHash: simIpfsHash }),
+              expectedSha256: expected.value,
+            },
+          }
+        : {}),
     };
     // Deliberately pure: no intents.set, no decisions.set, no ledger writes,
     // no audit entries, no approver notifications, no node calls.
@@ -1770,10 +1868,24 @@ async function main() {
     }
     const walletNode = await getAgentWallet(node, intent.agentId);
     const funding = await checkFunding(intent, walletNode, walletAddress);
+    // IPFS metadata (v0.53.0): a policy ALLOW whose ipfs hash does not
+    // resolve through the configured gateway (or whose fetched content
+    // misses the expected sha256) is a DENY, not an ALLOW — checked
+    // here, after the funding check, so the metadata verdict never masks
+    // a policy DENY, a hold, or an unfunded ALLOW, and only with a
+    // read-only gateway GET. A gateway that cannot answer leaves the
+    // ALLOW untouched (verified: null).
+    let metadata: IpfsMetadataCheck | undefined;
+    let finalDecision = applyFunding(decision, funding);
+    if (finalDecision.kind === 'ALLOW' && ipfs.enabled && ipfsHashFor(intent) !== undefined) {
+      metadata = await checkIpfsMetadata(intent, ipfs);
+      finalDecision = applyIpfsMetadataCheck(finalDecision, metadata);
+    }
     return {
       simulated: true,
-      decision: applyFunding(decision, funding),
+      decision: finalDecision,
       funding,
+      ...(metadata !== undefined ? { metadata } : {}),
       note: 'dry run — no intent stored, no spend recorded, no audit entry, nothing executed; wallet balance checked (read-only)',
     };
   });
