@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-08 — v0.54.0 (IPFS metadata re-check at approval time, slice 2 — item complete)
+
+- IPFS metadata re-check at approval time: the submit-time gate never
+  ran on a hold, so a held issue's hash was never verified — a hold
+  raised while the gateway was down, or whose hash died / content
+  changed while it waited, could have executed against a dead hash.
+  `resolveApproval` now re-checks after the funding gate and before
+  execution, in the same position and shape: only when a gateway is
+  configured and the intent carries a hash (issue / sub-asset / unique
+  via `execParams.ipfsHash`, reissue via `execParams.newIpfsHash`), a
+  definitive failure (`verified: false`) ends the hold as a DENY
+  carrying only the metadata reason code
+  (`IPFS_METADATA_UNRESOLVABLE` / `IPFS_METADATA_MISMATCH`), audited as
+  a DECISION with `atApproval: true`, announced with the `intent.denied`
+  webhook, and answered 403 with the `metadata` object in the body — no
+  asset created, no `EXECUTION_FAILED`. A gateway that still cannot
+  answer (`verified: null`) leaves the approval untouched and execution
+  is attempted, exactly like the funding gate's `funded: null`. The
+  Telegram callback path shares `resolveApproval`, so a tap gets the
+  same re-check; quorum holds are re-checked once, when the Nth
+  approver triggers execution.
+- No new route or tool: the MCP `approve_intent` and LangChain
+  `approve_intent` descriptions now name the re-check, and the OpenAPI
+  approve route does too (the drift test covers it). `initialize` now
+  reports server version 0.54.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README "IPFS metadata verification"
+  section gained the approval-time re-check.
+- New checks: `pnpm test:ipfs` extended (now 79 checks — 18 new: a held
+  dead-hash issue is refused at approve time with the metadata object,
+  the `atApproval: true` audit entry, no asset and no
+  `EXECUTION_FAILED`, re-approve 409; a held resolving-hash issue
+  approves and executes with the hash stored; a held issue whose gateway
+  still 500s at approve time executes; a held issue whose content
+  changed while it waited is refused with `IPFS_METADATA_MISMATCH`
+  carrying the fetched sha256; a held reissue with a dead new hash is
+  refused the same way and leaves the asset's hash unchanged).
+  `pnpm demo`, `pnpm mcp-smoke`, `pnpm test:approvals`,
+  `pnpm test:telegram-callback`, `pnpm test:simulate`,
+  `pnpm test:reissue`, `pnpm test:subasset`, `pnpm test:unique`,
+  `pnpm test:presets`, `pnpm test:anomaly`, `pnpm test:store`,
+  `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:tag-check`, `pnpm test:tag-assign`,
+  `pnpm test:cli`, `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content. No local Postgres on this VM, so the Postgres
+  live legs were skipped (as in recent sessions); the slice needs no
+  migration. One harness note: the sweep loop's filename globs missed
+  seven suites (`approval-notify`, `preset`, `migration`, `webhook`,
+  `per-agent-wallet`, `per-address-asset`, `per-agent-ravend-wallet`
+  for `approvals`/`presets`/`migrations`/`webhooks`/`wallets`/
+  `per-address-assets`/`agent-wallets`) plus `funding`/`wallet`
+  matching the wrong files — those suites failed the harness, not the
+  product, and all passed on re-run with the correct names.
+- The IPFS metadata verification item is complete; the backlog was empty
+  after it, so five new items were appended to ROADMAP.md from real
+  product needs: restricted-asset issuance, qualifier asset issuance,
+  restricted-transfer tag enforcement, webhook dead-letter replay, and
+  an intent history query endpoint. The next top item is
+  restricted-asset issuance.
+
 ## 2026-12-07 — v0.53.0 (IPFS metadata verification, slice 1 — item partial)
 
 - IPFS metadata verification: `ipfsHash` is no longer accepted blind

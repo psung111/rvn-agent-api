@@ -96,10 +96,11 @@ let store: Store;
 let registry: RegistryStore;
 const approvalNotifier = notifierFromEnv();
 const webhookDispatcher = webhookDispatcherFromEnv();
-// IPFS metadata verification (v0.53.0): when a gateway is configured,
-// an issue intent's ipfs hash is verified to resolve (and to match an
-// expected sha256) at simulate/submit time; unconfigured means the check
-// never runs and behavior is unchanged.
+// IPFS metadata verification (v0.53.0, approval-time re-check in
+// v0.54.0): when a gateway is configured, an issue intent's ipfs hash is
+// verified to resolve (and to match an expected sha256) at
+// simulate/submit time, and re-checked at approval time for held intents;
+// unconfigured means the check never runs and behavior is unchanged.
 const ipfs = ipfsConfigFromEnv();
 // Audit retention (v0.24.0): entries older than retentionDays are archived
 // to JSON files with a chain-verification proof by POST /v1/audit/archive.
@@ -773,6 +774,33 @@ async function main() {
         status: 403,
         body: { error: 'denied on funding check at approval time', decision: denied, funding },
       };
+    }
+    // IPFS metadata re-check at approval time (v0.54.0): a hold whose
+    // hash was unverifiable at submit — the gateway was down, so the
+    // check came back verified: null — or whose hash died (or whose
+    // content changed) while it waited gets a definitive answer before
+    // it can execute. Same DENY shape as the funding gate (only the
+    // metadata reason code), audited as a decision with atApproval:
+    // true, so the hold ends as a clean refusal instead of minting
+    // against a dead hash. A gateway that still cannot answer
+    // (verified: null) leaves the approval untouched and execution is
+    // attempted. Runs only when a gateway is configured and the intent
+    // carries a hash; the submit-time gate never runs on a hold, so
+    // this is what stands between a held dead-hash issue and execution.
+    if (ipfs.enabled && ipfsHashFor(intent) !== undefined) {
+      const metadata = await checkIpfsMetadata(intent, ipfs);
+      if (metadata.verified === false) {
+        const denied = applyIpfsMetadataCheck(fresh, metadata);
+        await store.audit.append('DECISION', intent.id, intent.agentId, {
+          kind: 'DENY', reasonCodes: denied.reasonCodes, atApproval: true,
+        });
+        await store.intents.putDecision(id, denied);
+        await deliverWebhook('intent.denied', intent, { decision: denied });
+        return {
+          status: 403,
+          body: { error: 'denied on ipfs metadata check at approval time', decision: denied, metadata },
+        };
+      }
     }
     try {
       const txid = await executeIntent(walletNode, intent, walletAddress);

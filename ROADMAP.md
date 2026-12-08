@@ -524,7 +524,7 @@ and logs the result in CHANGELOG.md.
   anomaly, store, archive, migrations, partition, webhooks, ratelimit
   suites still green. The ops metrics item is complete; the next top
   item is multi-approver quorum.
-- [ ] **Multi-approver quorum for high-value holds** — a second,
+- [x] **Multi-approver quorum for high-value holds** — a second,
   higher approval threshold in policy: intents above it need N of M
   distinct approvers instead of one. Telegram buttons count distinct
   approvers (same approver tapping twice counts once); the HTTP
@@ -1640,7 +1640,7 @@ and logs the result in CHANGELOG.md.
     the leg — so the check now asserts the valid pattern instead of
     0 entries. The operator CLI item is complete; the next top item
     is IPFS metadata verification for issue intents.
-- [ ] **IPFS metadata verification for issue intents** — `ipfsHash` is
+- [x] **IPFS metadata verification for issue intents** — `ipfsHash` is
   accepted blind today: an agent can mint an asset pointing at a hash
   that resolves to nothing (or to the wrong content) and only find
   out later. Verify the hash resolves through a configured IPFS
@@ -1692,6 +1692,94 @@ and logs the result in CHANGELOG.md.
     was unverifiable at submit — gateway down — gets a definitive answer
     before it can execute), mirroring the funding gate's approval-time
     re-check (v0.37.0).
+  - [x] 2026-12-08 — v0.54.0 IPFS metadata re-check at approval time
+    (slice 2, item complete): the submit-time gate never runs on a hold,
+    so a held issue's hash was never verified before this slice — a hold
+    raised while the gateway was down, or whose hash died / content
+    changed while it waited, could have executed against a dead hash.
+    `resolveApproval` now re-checks after the funding gate and before
+    execution, in the same position and shape: only when a gateway is
+    configured and the intent carries a hash (issue / sub-asset / unique
+    via `execParams.ipfsHash`, reissue via `execParams.newIpfsHash`), a
+    definitive failure (`verified: false`) ends the hold as a DENY
+    carrying only the metadata reason code (`IPFS_METADATA_UNRESOLVABLE`
+    / `IPFS_METADATA_MISMATCH`), audited as a DECISION with
+    `atApproval: true`, announced with the `intent.denied` webhook, and
+    answered 403 with the `metadata` object in the body — no asset
+    created, no `EXECUTION_FAILED`. A gateway that still cannot answer
+    (`verified: null`) leaves the approval untouched and execution is
+    attempted, exactly like the funding gate's `funded: null`. The
+    Telegram callback path shares `resolveApproval`, so a tap gets the
+    same re-check; quorum holds are re-checked once, when the Nth
+    approver triggers execution. No new route or tool: the MCP
+    `approve_intent` and LangChain `approve_intent` descriptions now
+    name the re-check, and the OpenAPI approve route does too (the drift
+    test covers it). Verified by extending `pnpm test:ipfs` (now 79
+    checks — 18 new: a held dead-hash issue is refused at approve time
+    with the metadata object, the `atApproval: true` audit entry, no
+    asset and no `EXECUTION_FAILED`, re-approve 409; a held
+    resolving-hash issue approves and executes with the hash stored; a
+    held issue whose gateway still 500s at approve time executes; a
+    held issue whose content changed while it waited is refused with
+    `IPFS_METADATA_MISMATCH` carrying the fetched sha256; a held
+    reissue with a dead new hash is refused the same way and leaves the
+    asset's hash unchanged); demo, mcp-smoke, approvals,
+    telegram-callback, simulate, reissue, subasset, unique, presets,
+    anomaly, store, archive, migrations, partition, webhooks,
+    ratelimit, metrics, prometheus, quorum, auth, mcp-auth, openapi,
+    docs, hold-aging, policy-history, funding, funding-gate,
+    miner-fee, wallet, guardrail, wallets, per-address-assets,
+    agent-wallets, hold-expiry, registry, freeze, unfreeze,
+    tag-check, tag-assign, cli, langchain suites still green. The IPFS
+    metadata verification item is complete; the backlog was empty after
+    it, so five new items were appended below from real product needs.
+    One drive-by fix: the multi-approver quorum parent checkbox was
+    still unchecked although both slices are complete — now [x].
+
+- [ ] **Restricted-asset issuance** — the mock accepts `$`-prefixed
+  names on issue as a stand-in for ravend's `issuerestrictedasset`
+  (v0.47.0), but no route exists to actually issue a restricted asset
+  with a verifier string, so a restricted asset can only come into
+  being outside the policy-gated flow. Add `POST
+  /v1/assets/issue-restricted` as a policy-gated intent, evaluated like
+  an issue (per-op cap, shared 24h issue budget, approval threshold,
+  allowlist, name pattern applied after the leading `$`), with the
+  verifier string carried on `execParams` and replayed at approval
+  time, and the funding check covering the restricted-issuance fee.
+- [ ] **Qualifier asset issuance** — the mock does not enforce that the
+  qualifier asset itself was issued (v0.50.0) because no route exists
+  to create one, so any well-formed `#NAME` counts as an existing
+  qualifier there and tag assignment has nothing real to assign. Add
+  `POST /v1/assets/issue-qualifier` as a policy-gated intent, evaluated
+  like an issue, so a qualifier asset comes into being through the same
+  hold/approve/audit/webhook treatment as every other issuance, and the
+  mock can then enforce qualifier existence on `addtag` / `removetag`.
+- [ ] **Restricted-transfer tag enforcement** — the qualifier tag checks
+  exist as reads (v0.49.0) but nothing enforces them: a transfer of a
+  `$` restricted asset to an address that does not hold the required
+  qualifier tag still executes, so the restriction is advisory only.
+  Enforce it in the policy-gated flow — a transfer of a restricted asset
+  to an untagged address holds or denies with a new reason code (the
+  required qualifier named per restricted asset, or per transfer), with
+  the tag check running in the same gate position as funding, so a
+  compromised or unvetted address cannot receive a restricted asset
+  through the API.
+- [ ] **Webhook dead-letter replay** — a webhook delivery retries and
+  then gives up, audited as `WEBHOOK_DELIVERY_FAILED` (v0.15.0–v0.17.0),
+  but the event is gone after that: there is no way to re-send it once
+  the endpoint recovers, so an operator's downstream system silently
+  misses a decision or execution. Persist failed deliveries (event,
+  endpoint, payload, attempts) in the store and add a replay route that
+  re-sends them, so missed events can be recovered without re-running
+  the intents that produced them.
+- [ ] **Intent history query** — the API has the pending list and the
+  audit chain, but no way to list past intents by agent, kind, or
+  decision over a time range, so an operator or monitoring agent has to
+  scrape the audit log to answer "what did this agent do yesterday".
+  Add `GET /v1/intents` with filters (`agentId`, `kind`, `decision`,
+  `since` / `until`, `limit`), read-only, returning intents with their
+  stored decisions, so past activity is queryable without touching the
+  audit chain.
 
 ## Done
 

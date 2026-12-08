@@ -27,6 +27,14 @@
  * existing suites never need a gateway. A policy DENY or hold is
  * reported as-is: the check runs only on ALLOW, like funding.
  *
+ * A held intent is re-checked at approval time (v0.54.0): the
+ * submit-time gate never runs on a hold, so a hold whose hash was
+ * unverifiable at submit (gateway down) — or whose hash died or whose
+ * content changed while it waited — gets its definitive answer in
+ * `resolveApproval`, before it can execute. A definitive failure there
+ * ends the hold as a DENY with `atApproval: true`; an unverifiable
+ * gateway at approval time leaves the approval untouched.
+ *
  * The fetcher is injectable so tests drive the check against a stub
  * gateway instead of the network; the default is the global fetch with
  * an AbortSignal timeout. The check is read-only (one GET) and never

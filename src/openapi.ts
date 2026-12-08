@@ -53,7 +53,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.53.0',
+    version: '0.54.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -280,7 +280,8 @@ export const openApiDocument = {
           'IPFS metadata gate (v0.53.0): when a gateway is configured, a policy ALLOW ' +
           'whose `ipfsHash` does not resolve through it (or whose fetched content misses ' +
           '`expectedSha256`) is refused the same way (403 DENY with ' +
-          'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` object).',
+          'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` object). ' +
+          'A held issue is re-checked the same way at approval time (v0.54.0).',
         requestBody: {
           required: true,
           content: {
@@ -1095,6 +1096,10 @@ export const openApiDocument = {
           'DENY returns 403 and ends the hold). A hold that became unfundable while it waited is ' +
           'refused at approval time (403 DENY with INSUFFICIENT_ASSET_BALANCE / ' +
           'INSUFFICIENT_RVN_BALANCE and a `funding` object) instead of failing at the node. ' +
+          'A held issue whose ipfs hash no longer resolves through the configured gateway — or ' +
+          'whose fetched content no longer matches `expectedSha256` — is refused the same way ' +
+          '(403 DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` ' +
+          'object); a gateway that still cannot answer leaves the approval untouched. ' +
           'A quorum hold returns 202 with `approvalsReceived` / ' +
           '`approvalsRequired` until N distinct approvers have approved, then executes on the Nth; ' +
           'the same approver approving twice counts once (202, `alreadyCounted: true`); a non-roster ' +
@@ -1118,7 +1123,7 @@ export const openApiDocument = {
           '200': { description: 'Executed (or quorum met and executed).', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApprovalResult' } } } },
           '202': { description: 'Quorum approval recorded; more approvers needed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/QuorumProgress' } } } },
           '401': { $ref: '#/components/responses/Unauthorized' },
-          '403': { description: 'Denied on re-evaluation, non-roster approver, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '403': { description: 'Denied on re-evaluation, funding or IPFS metadata check at approval time, non-roster approver, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '404': { description: 'Unknown intent.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '409': { description: 'Intent is not pending approval (already ALLOW/DENY).', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '410': { description: 'Decision expired — submit a new intent.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1993,7 +1998,7 @@ export const openApiDocument = {
           },
           ipfs: {
             type: 'object',
-            description: 'IPFS metadata verification (v0.53.0): whether issue intents\' ipfs hashes are verified against a gateway at submit/simulate time.',
+            description: 'IPFS metadata verification (v0.53.0, approval-time re-check in v0.54.0): whether issue intents\' ipfs hashes are verified against a gateway at submit/simulate time, and re-checked at approval time for held intents.',
             properties: {
               enabled: { type: 'boolean' },
               gateway: { type: 'string', nullable: true, description: 'Gateway base URL, or null when verification is disabled.' },

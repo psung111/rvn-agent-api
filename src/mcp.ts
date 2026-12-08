@@ -338,7 +338,12 @@ const TOOLS: ToolDef[] = [
       'or an expired decision returns an error. A hold that became unfundable ' +
       'while it waited is refused at approval time (403 DENY with ' +
       'INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE) instead of ' +
-      'failing at the node. Returns the execution txid on success. ' +
+      'failing at the node. A held issue whose ipfs hash no longer resolves ' +
+      'through the configured gateway — or whose fetched content no longer ' +
+      'matches `expectedSha256` — is refused the same way (403 DENY with ' +
+      'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` ' +
+      'object); a gateway that still cannot answer leaves the approval ' +
+      'untouched. Returns the execution txid on success. ' +
       'For a quorum hold (decision quorumRequired N), one approval returns 202 with ' +
       'approvalsReceived/approvalsRequired until N distinct approvers have approved — ' +
       'the same approver twice counts once — and only the Nth executes. ' +
@@ -1050,7 +1055,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.53.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.54.0' },
       });
     }
     case 'notifications/initialized':

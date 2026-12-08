@@ -222,7 +222,12 @@ error, or a body over `RVN_IPFS_MAX_BYTES` (default 10 MiB) — is
 ALLOW into a DENY. The check runs only on ALLOW, only for intents that
 carry a hash (issue / sub-asset / unique via `ipfsHash`, reissue via
 `newIpfsHash`), and only with a read-only gateway GET; a policy DENY or
-hold is reported as-is and carries no `metadata` object. `/v1/health`
+hold is reported as-is and carries no `metadata` object. A held intent
+is re-checked the same way at approval time (after the funding gate,
+before execution): a definitive failure ends the hold as a DENY with
+`atApproval: true` and the `metadata` object in the 403 body, while a
+gateway that still cannot answer leaves the approval untouched.
+`/v1/health`
 reports `ipfs: { enabled, gateway, timeoutMs }`. The MCP
 `simulate_intent` / issue tools and the LangChain client and tools
 accept `ipfsHash` / `newIpfsHash` / `expectedSha256` and surface the

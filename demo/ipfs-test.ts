@@ -1,5 +1,6 @@
 /**
- * ipfs-test: checks for IPFS metadata verification (v0.53.0, slice 1).
+ * ipfs-test: checks for IPFS metadata verification (v0.53.0, slice 1;
+ * approval-time re-check in v0.54.0, slice 2).
  *
  *  pnpm test:ipfs
  *
@@ -35,6 +36,18 @@
  *     asset created)
  *   - a second API with no gateway configured ALLOWs a dead-hash issue
  *     (verification off) and reports ipfs.enabled:false on /v1/health
+ *   - a third API where every issue holds (approval threshold 0):
+ *     the submit-time gate never runs on a hold, so the approval-time
+ *     re-check is what stands between a held dead-hash issue and
+ *     execution — a held dead-hash issue is refused at approve time
+ *     (403 IPFS_METADATA_UNRESOLVABLE, audited with atApproval: true,
+ *     no asset, no EXECUTION_FAILED, re-approve 409), a held
+ *     resolving-hash issue approves and executes, a held issue whose
+ *     gateway still 500s at approve time executes (verified: null
+ *     leaves the approval untouched), a held issue whose content
+ *     changed while it waited is refused at approve time with
+ *     IPFS_METADATA_MISMATCH, and a held reissue with a dead new hash
+ *     is refused the same way
  *
  * Nothing touches the network beyond localhost: the "gateway" is a
  * local stub HTTP server.
@@ -62,8 +75,11 @@ const tsx = join(repo, 'node_modules', '.bin', 'tsx');
 const API1_PORT = 3129;
 const STUB_PORT = 3130;
 const API2_PORT = 3131;
+const API3_PORT = 3132;
+const STUB3_PORT = 3133;
 const API1 = `http://127.0.0.1:${API1_PORT}`;
 const API2 = `http://127.0.0.1:${API2_PORT}`;
+const API3 = `http://127.0.0.1:${API3_PORT}`;
 const AGENT = 'ipfs-agent';
 const DEST = 'mtest1wallet000001xxxxxxxxxxxx';
 
@@ -73,6 +89,11 @@ const FLAKY_CID = 'QmFlakyHashForIpfsTest000000000000000000003';
 const GOOD_BODY = Buffer.from(JSON.stringify({ name: 'Test metadata', description: 'ipfs-test fixture' }));
 const GOOD_SHA256 = createHash('sha256').update(GOOD_BODY).digest('hex');
 const WRONG_SHA256 = '0'.repeat(64);
+// Content the stub serves for GOOD_CID after it "changes" while a hold
+// waits — same hash, different bytes, so the expected digest no longer
+// matches at approval time.
+const CHANGED_BODY = Buffer.from(JSON.stringify({ name: 'Test metadata', description: 'changed while the hold waited' }));
+const CHANGED_SHA256 = createHash('sha256').update(CHANGED_BODY).digest('hex');
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: unknown) {
@@ -429,6 +450,144 @@ async function main() {
       deadIssue2.status === 200 && typeof deadIssue2.json.txid === 'string', deadIssue2.json);
   } finally {
     api2.kill('SIGTERM');
+  }
+
+  // ================= integration: approval-time re-check =================
+  // API3: every issue/reissue holds (approval threshold 0), gateway is a
+  // mutable stub so the test can change what the gateway serves between
+  // submit and approval — the hold-waits-then-content-changes case.
+  const stub3Responses: Record<string, { status: number; body?: Buffer }> = {
+    [GOOD_CID]: { status: 200, body: GOOD_BODY },
+    [FLAKY_CID]: { status: 500 },
+  };
+  let stub3: Server;
+  stub3 = createServer((req, res) => {
+    const hash = decodeURIComponent((req.url ?? '').replace(/^\/ipfs\//, ''));
+    const entry = stub3Responses[hash];
+    if (!entry) {
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    res.writeHead(entry.status, { 'content-type': 'application/json' });
+    res.end(entry.body ?? Buffer.alloc(0));
+  });
+  await new Promise<void>((resolve) => stub3.listen(STUB3_PORT, '127.0.0.1', resolve));
+  const api3 = await bootApi(API3_PORT, { RVN_IPFS_GATEWAY_URL: `http://127.0.0.1:${STUB3_PORT}/ipfs/` });
+  const req3 = reqFor(API3);
+  try {
+    const address3 = (await req3.get(`/v1/wallet/address/${AGENT}`)).json.address as string;
+    const base3 = (await req3.get(`/v1/policies/${AGENT}`)).json;
+    const put3 = await req3.put(`/v1/policies/${AGENT}`, {
+      ...base3, agentId: AGENT, allowedDestinations: [address3],
+      dailyIssueBudgetBaseUnits: '100000', approvalAboveIssueQtyBaseUnits: '0',
+    });
+    check('policy updated for ipfs-agent on the holds API (every issue holds)', put3.status === 200);
+    const auditFor3 = async (intentId: string) => {
+      const tail = (await req3.get('/v1/audit?limit=200')).json;
+      return (tail.entries as any[]).filter((e) => e.intentId === intentId);
+    };
+    const approve3 = async (intentId: string) =>
+      req3.post(`/v1/intents/${intentId}/approve`, { approver: 'paul' });
+
+    // --- A. a held dead-hash issue is refused at approval time ---
+    const heldDead = await req3.post('/v1/assets/issue', {
+      agentId: AGENT, name: 'IPFSHOLDDEAD', qty: '100', toAddress: address3, ipfsHash: DEAD_CID,
+    });
+    check('held dead-hash issue submits as a hold with no metadata object (the submit gate never runs on a hold)',
+      heldDead.status === 202 && heldDead.json.decision?.kind === 'REQUIRE_APPROVAL' &&
+      heldDead.json.metadata === undefined, heldDead.json);
+    const approveDead = await approve3(heldDead.json.intent?.id);
+    check('approving a held dead-hash issue -> 403 DENY IPFS_METADATA_UNRESOLVABLE',
+      approveDead.status === 403 && approveDead.json.decision?.kind === 'DENY' &&
+      approveDead.json.decision?.reasonCodes?.length === 1 &&
+      approveDead.json.decision?.reasonCodes?.[0] === 'IPFS_METADATA_UNRESOLVABLE', approveDead.json);
+    check('approval-time 403 carries the metadata object',
+      approveDead.json.metadata?.verified === false && approveDead.json.metadata?.ipfsHash === DEAD_CID &&
+      approveDead.json.metadata?.reasonCode === 'IPFS_METADATA_UNRESOLVABLE', approveDead.json.metadata);
+    check('approval-time metadata deny carries the ipfs error text, no txid',
+      approveDead.json.txid === undefined && approveDead.json.error !== undefined &&
+      /ipfs metadata check/.test(approveDead.json.error), approveDead.json);
+    const deadEntries = await auditFor3(heldDead.json.intent?.id);
+    check('approval-time metadata deny audited as a DECISION with atApproval: true',
+      deadEntries.some((e) => e.kind === 'DECISION' && e.detail?.atApproval === true &&
+        (e.detail?.reasonCodes as string[])?.includes('IPFS_METADATA_UNRESOLVABLE')), deadEntries);
+    check('no EXECUTION_FAILED entry for the approval-time metadata denial',
+      !deadEntries.some((e) => e.kind === 'EXECUTION_FAILED'), deadEntries.map((e) => e.kind));
+    const reApproveDead = await approve3(heldDead.json.intent?.id);
+    check('metadata-denied hold is not pending (approve -> 409)',
+      reApproveDead.status === 409, reApproveDead.json);
+    const noDeadAsset = await req3.get('/v1/assets/IPFSHOLDDEAD');
+    check('metadata-denied held issue created no asset', noDeadAsset.status === 404, noDeadAsset.json);
+
+    // --- B. a held resolving-hash issue approves and executes ---
+    const heldGood = await req3.post('/v1/assets/issue', {
+      agentId: AGENT, name: 'IPFSHOLDGOOD', qty: '100', toAddress: address3, ipfsHash: GOOD_CID, expectedSha256: GOOD_SHA256,
+    });
+    check('held resolving-hash issue submits as a hold (202)',
+      heldGood.status === 202 && heldGood.json.decision?.kind === 'REQUIRE_APPROVAL', heldGood.json);
+    const approveGood = await approve3(heldGood.json.intent?.id);
+    check('approving a held resolving-hash issue executes (200 + txid)',
+      approveGood.status === 200 && typeof approveGood.json.txid === 'string', approveGood.json);
+    const goodAsset = (await req3.get('/v1/assets/IPFSHOLDGOOD')).json;
+    check('approved held issue stored the ipfs hash', goodAsset.ipfsHash === GOOD_CID, goodAsset);
+
+    // --- C. a gateway that still cannot answer at approval time leaves the approval untouched ---
+    const heldFlaky = await req3.post('/v1/assets/issue', {
+      agentId: AGENT, name: 'IPFSHOLDFLAKY', qty: '100', toAddress: address3, ipfsHash: FLAKY_CID,
+    });
+    check('held flaky-gateway issue submits as a hold (202)',
+      heldFlaky.status === 202 && heldFlaky.json.decision?.kind === 'REQUIRE_APPROVAL', heldFlaky.json);
+    const approveFlaky = await approve3(heldFlaky.json.intent?.id);
+    check('approving a held issue while the gateway still 500s executes (verified:null never denies)',
+      approveFlaky.status === 200 && typeof approveFlaky.json.txid === 'string', approveFlaky.json);
+
+    // --- D. content that changed while the hold waited is refused at approval time ---
+    const heldMismatch = await req3.post('/v1/assets/issue', {
+      agentId: AGENT, name: 'IPFSHOLDMISMATCH', qty: '100', toAddress: address3, ipfsHash: GOOD_CID, expectedSha256: GOOD_SHA256,
+    });
+    check('held issue with a matching expected digest submits as a hold (202)',
+      heldMismatch.status === 202 && heldMismatch.json.decision?.kind === 'REQUIRE_APPROVAL', heldMismatch.json);
+    stub3Responses[GOOD_CID] = { status: 200, body: CHANGED_BODY };
+    const approveMismatch = await approve3(heldMismatch.json.intent?.id);
+    check('approving a held issue whose content changed -> 403 DENY IPFS_METADATA_MISMATCH',
+      approveMismatch.status === 403 && approveMismatch.json.decision?.kind === 'DENY' &&
+      approveMismatch.json.decision?.reasonCodes?.[0] === 'IPFS_METADATA_MISMATCH', approveMismatch.json);
+    check('approval-time mismatch carries the fetched sha256 of the changed content',
+      approveMismatch.json.metadata?.verified === false &&
+      approveMismatch.json.metadata?.sha256 === CHANGED_SHA256 &&
+      approveMismatch.json.metadata?.expectedSha256 === GOOD_SHA256, approveMismatch.json.metadata);
+    const mismatchEntries = await auditFor3(heldMismatch.json.intent?.id);
+    check('approval-time mismatch deny audited as a DECISION with atApproval: true',
+      mismatchEntries.some((e) => e.kind === 'DECISION' && e.detail?.atApproval === true &&
+        (e.detail?.reasonCodes as string[])?.includes('IPFS_METADATA_MISMATCH')), mismatchEntries);
+    const noMismatchAsset = await req3.get('/v1/assets/IPFSHOLDMISMATCH');
+    check('mismatch-denied held issue created no asset', noMismatchAsset.status === 404, noMismatchAsset.json);
+    stub3Responses[GOOD_CID] = { status: 200, body: GOOD_BODY };
+
+    // --- E. a held reissue with a dead new hash is refused at approval time ---
+    const heldReissue = await req3.post('/v1/assets/reissue', {
+      agentId: AGENT, name: 'IPFSHOLDGOOD', qty: '10', toAddress: address3, newUnits: 0, newIpfsHash: DEAD_CID,
+    });
+    check('held reissue with a dead new hash submits as a hold (202)',
+      heldReissue.status === 202 && heldReissue.json.decision?.kind === 'REQUIRE_APPROVAL', heldReissue.json);
+    const approveReissue = await approve3(heldReissue.json.intent?.id);
+    check('approving a held reissue with a dead new hash -> 403 DENY IPFS_METADATA_UNRESOLVABLE',
+      approveReissue.status === 403 && approveReissue.json.decision?.kind === 'DENY' &&
+      approveReissue.json.decision?.reasonCodes?.[0] === 'IPFS_METADATA_UNRESOLVABLE' &&
+      approveReissue.json.metadata?.ipfsHash === DEAD_CID, approveReissue.json);
+    const reissueEntries = await auditFor3(heldReissue.json.intent?.id);
+    check('approval-time reissue denial audited as a DECISION with atApproval: true',
+      reissueEntries.some((e) => e.kind === 'DECISION' && e.detail?.atApproval === true &&
+        (e.detail?.reasonCodes as string[])?.includes('IPFS_METADATA_UNRESOLVABLE')), reissueEntries);
+    const goodAfter = (await req3.get('/v1/assets/IPFSHOLDGOOD')).json;
+    check('refused reissue left the asset\'s ipfs hash unchanged', goodAfter.ipfsHash === GOOD_CID, goodAfter);
+
+    const chain3 = (await req3.get('/v1/audit?limit=1')).json;
+    check('API3 audit chain valid', chain3.chainValid === true, chain3);
+  } finally {
+    api3.kill('SIGTERM');
+    stub3.close();
   }
 }
 

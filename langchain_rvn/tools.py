@@ -290,7 +290,11 @@ def build_tools(client: RvnApiClient) -> list:
         re-evaluation denies it) and returns its txid. A hold that became
         unfundable while it waited is refused at approval time with DENY
         and INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE instead
-        of failing at the node. Only call this after
+        of failing at the node. A held issue whose ipfs hash no longer
+        resolves through the configured gateway — or whose fetched content
+        no longer matches ``expectedSha256`` — is refused the same way
+        with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH; a gateway
+        that still cannot answer leaves the approval untouched. Only call this after
         a human has approved the hold — it moves real funds/supply. For a
         quorum hold, one approval returns the progress
         (approvalsReceived/approvalsRequired, plus approversTotal when a
