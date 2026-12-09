@@ -51,6 +51,10 @@
  *   33. qualifier tag assignment via MCP (v0.50.0): add_tag assigns a
  *       tag (a second add errors), remove_tag takes it away (a second
  *       remove errors), simulate op:'addtag' / op:'removetag'
+ *   34. restricted asset issuance via MCP (v0.55.0): issue_restricted_asset
+ *       mints a $-prefixed asset with a verifier string (a second issue
+ *       of the same name errors), list_assets shows the verifier,
+ *       simulate op:'restricted'
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -492,7 +496,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.54.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.55.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -504,7 +508,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.54.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.55.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -717,6 +721,42 @@ async function main(): Promise<void> {
   check('simulate_intent supports op:removetag',
     gSimRm.ok && gSimRm.body.simulated === true && gSimRm.body.decision?.kind === 'ALLOW' &&
     gSimRm.body.funding?.asset === 'RVN', gSimRm.body);
+
+  // 34. restricted asset issuance via MCP (v0.55.0) — issue_restricted_asset
+  // mints a $-prefixed asset with a verifier string through the policy
+  // engine (a second issue of the same name errors), the verifier is
+  // visible on get_asset, and simulate supports op:'restricted'.
+  const rsAgent = 'mcp-smoke-restricted';
+  const rsWallet = (await toolCall('get_wallet_address', { agentId: rsAgent })).body?.address as string;
+  check('restricted agent wallet address provisioned', typeof rsWallet === 'string' && rsWallet.length > 0, rsWallet);
+  const rsPolicy = await toolCall('get_policy', { agentId: rsAgent });
+  const rsSet = await toolCall('set_policy', {
+    agentId: rsAgent,
+    policy: { ...rsPolicy.body, agentId: rsAgent, allowedDestinations: [rsWallet], assetNamePattern: '^\\$?[A-Z0-9._]{3,30}$' },
+  });
+  check('set_policy for the restricted agent via MCP 200s',
+    rsSet.ok && rsSet.body.httpStatus === 200, rsSet.body);
+  const rsIssue = await toolCall('issue_restricted_asset', {
+    agentId: rsAgent, name: '$SMOKERST', qty: '100', toAddress: rsWallet, verifierString: '#KYC',
+  });
+  check('issue_restricted_asset via MCP is ALLOW with txid',
+    rsIssue.ok && rsIssue.body.decision?.kind === 'ALLOW' && !!rsIssue.body.txid, rsIssue.body);
+  const rsList = await toolCall('list_assets', { pattern: '*SMOKERST' });
+  const rsFound = rsList.body.assets?.find((a: any) => a.name === '$SMOKERST');
+  check('list_assets via MCP shows the verifier string',
+    rsList.ok && rsFound?.verifierString === '#KYC', rsList.body);
+  const rsAgain = await toolCall('issue_restricted_asset', {
+    agentId: rsAgent, name: '$SMOKERST', qty: '100', toAddress: rsWallet,
+  });
+  check('second issue_restricted_asset of the same name surfaces an error',
+    !rsAgain.ok && rsAgain.body.error, rsAgain.body);
+  const rsSim = await toolCall('simulate_intent', {
+    op: 'restricted', agentId: rsAgent, assetName: '$SMOKERST2', qty: '100', destination: rsWallet,
+    verifierString: '#KYC & #ACCREDITED',
+  });
+  check('simulate_intent supports op:restricted',
+    rsSim.ok && rsSim.body.simulated === true && rsSim.body.decision?.kind === 'ALLOW' &&
+    rsSim.body.funding?.asset === 'RVN' && rsSim.body.funding?.requiredBaseUnits === '10000005000', rsSim.body);
 
   child.kill();
   shuttingDown = true;

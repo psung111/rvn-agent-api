@@ -156,9 +156,10 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("35 tools built", len(tools) == 35, sorted(by_name))
+        check("36 tools built", len(tools) == 36, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
+               "issue_restricted_asset",
                "freeze_asset_address", "unfreeze_asset_address",
                "add_tag", "remove_tag",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
@@ -437,6 +438,37 @@ def main():
         check("client simulate op:removetag ALLOW with RVN funding",
               rm_sim["decision"]["kind"] == "ALLOW"
               and rm_sim.get("funding", {}).get("asset") == "RVN", rm_sim)
+
+        # Restricted issuance (v0.55.0): the $-prefixed asset comes into
+        # being through the policy-gated flow with its verifier string,
+        # so it can then be frozen; a second issue of the same name is
+        # a 502. The $ pattern from the freeze section above is still
+        # in force. The tool takes the verifier as a plain argument.
+        rstr = client.issue_restricted_asset(
+            "$LCRST", "100", own_address, verifier_string="#KYC")
+        check("client issue_restricted_asset ALLOW with txid",
+              rstr["decision"]["kind"] == "ALLOW" and bool(rstr.get("txid")), rstr)
+        rstr_info = client.get_asset("$LCRST")
+        check("client get_asset shows the verifier string",
+              rstr_info.get("verifierString") == "#KYC", rstr_info)
+        try:
+            client.issue_restricted_asset("$LCRST", "100", own_address)
+            check("client second restricted issue raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second restricted issue raises 502 (already exists)",
+                  err.status == 502 and "already exists" in err.message, err)
+        tool_rstr = json.loads(by_name["issue_restricted_asset"].invoke(
+            {"name": "$LCRST2", "qty": "100", "to_address": own_address,
+             "verifier_string": "#KYC & #ACCREDITED"}))
+        check("tool issue_restricted_asset ALLOW with txid",
+              tool_rstr["decision"]["kind"] == "ALLOW"
+              and bool(tool_rstr.get("txid")), tool_rstr)
+        rstr_sim = client.simulate_intent("restricted", "$LCRST3", "100", DEST,
+                                          verifier_string="#KYC")
+        check("client simulate op:restricted ALLOW with the 100 RVN fee",
+              rstr_sim["decision"]["kind"] == "ALLOW"
+              and rstr_sim.get("funding", {}).get("requiredBaseUnits") == "10000005000",
+              rstr_sim)
 
         # Tag checks (v0.49.0): #KYC was assigned to DEST and removed
         # above, so the reads answer empty / false again — client +

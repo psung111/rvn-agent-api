@@ -58,6 +58,7 @@ verifies clean.
 | POST | `/v1/assets/reissue` | reissue more supply of an existing reissuable asset (policy-gated like an issue; optional `reissuable`, `newUnits` 0–8, `newIpfsHash` — `newUnits` required when `newIpfsHash` is set) |
 | POST | `/v1/assets/issue-subasset` | issue a sub-asset under an existing parent (policy-gated like an issue; name must contain `/`) |
 | POST | `/v1/assets/issue-unique` | issue a unique asset, `ROOT#TAG` (policy-gated like an issue; singleton — qty fixed at 1) |
+| POST | `/v1/assets/issue-restricted` | issue a restricted asset, `$NAME`, with a verifier string (policy-gated like an issue; name must start with `$`) |
 | POST | `/v1/assets/freeze` | freeze an address for a restricted asset, `$NAME` (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/unfreeze` | unfreeze an address for a restricted asset, `$NAME` — the mirror of freeze (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/add-tag` | assign a qualifier tag, `#NAME`, to an address (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
@@ -233,7 +234,36 @@ reports `ipfs: { enabled, gateway, timeoutMs }`. The MCP
 accept `ipfsHash` / `newIpfsHash` / `expectedSha256` and surface the
 verdict the same way.
 
-## Restricted assets — freeze / unfreeze
+## Restricted assets — issuance, freeze / unfreeze
+
+`POST /v1/assets/issue-restricted` issues a restricted asset (`$NAME`)
+with a verifier string: a boolean expression over `#QUALIFIER` tags
+(e.g. `#KYC & #ACCREDITED`) a transfer of the asset must satisfy. It is
+policy-gated exactly like an issue — per-op issue cap, rolling 24h issue
+budget (a restricted issue counts against the budget like any other
+issuance), issue approval threshold, destination allowlist and blocked
+list, issue quorum threshold, and the per-kind `issue_restricted`
+rate-limit bucket — except the asset-name pattern is applied to the name
+after the leading `$`. The pattern is applied to the name after the
+`$` (like freeze/unfreeze), so the default pattern
+(`^[A-Z0-9._]{3,30}$`) matches the remainder and does not block a
+restricted issue by itself — a restricted issue under the untouched
+default policy is held for its unknown destination, since the default
+allowlist is empty. The documented opt-in pattern is
+`^\$?[A-Z0-9._]{3,30}$`. The
+verifier string is carried on the intent's `execParams` and replayed at
+approval time, so a held intent issues with the verifier it was submitted
+with; an empty verifier means no tag restriction. The funding gate covers
+the 100 RVN restricted-issuance fee plus the estimated miner fee (500 vB
+at the node's fee rate): a policy ALLOW the wallet cannot fund is refused
+with `INSUFFICIENT_RVN_BALANCE` on submit and in simulate
+(`op: 'restricted'`). A name without `$` is a 400 (use `/v1/assets/issue`
+for a plain asset); malformed verifier syntax or a duplicate name fails
+at the node with a 502. An `ipfsHash` is verified through the configured
+gateway the same way as on any other issuance. The issued asset is
+recorded in the restricted set, so it can be frozen and unfrozen like
+any restricted asset — and the mock's plain-issue `$` stand-in remains
+for setting up restricted assets in tests, but records no verifier.
 
 `POST /v1/assets/freeze` freezes an address for a restricted asset
 (`$NAME`): afterwards the address can no longer send or receive that
@@ -247,19 +277,19 @@ approval threshold, destination allowlist and blocked list (the address
 being frozen is the intent's `destination`, so the allowlist gates read
 it like a transfer's), transfer quorum threshold, and the per-kind
 `freeze_asset_address` rate-limit bucket — except the asset-name pattern
-is applied to the name after the leading `$`. The default pattern
-(`^[A-Z0-9._]{3,30}$`) rejects `$`, so every freeze denies with
-`ASSET_NAME_REJECTED` until the operator opts in with a pattern like
-`^\$?[A-Z0-9._]{3,30}$`. The only cost is the estimated miner fee
+is applied to the name after the leading `$` (the default pattern
+matches the remainder, so it does not block a freeze by itself — the
+documented opt-in pattern is `^\$?[A-Z0-9._]{3,30}$`). The only cost is the estimated miner fee
 (350 vB at the node's fee rate): a policy ALLOW the wallet cannot fund
 is refused with `INSUFFICIENT_RVN_BALANCE` on submit and in simulate
 (`op: 'freeze'` or `op: 'unfreeze'`), and the mock debits the same fee at execution, so
 check and execution agree. An unknown asset, a non-restricted asset, or
 an already-frozen address fails at the node with a 502; an unfreeze of
-an address that is not currently frozen fails the same way. The mock accepts
-`$`-prefixed names on issue as a stand-in for ravend's
-`issuerestrictedasset` (the API has no restricted-issuance route yet);
-on a real node the `freezeaddress` RPC enforces restricted-ness itself.
+an address that is not currently frozen fails the same way. The mock
+accepts `$`-prefixed names on plain issue as a stand-in for ravend's
+`issuerestrictedasset` (kept for test setup; it records no verifier —
+use `/v1/assets/issue-restricted` for a real restricted issuance); on a
+real node the `freezeaddress` RPC enforces restricted-ness itself.
 Holds approve/deny through the normal path, with the same audit,
 webhook, and Telegram treatment as any other intent.
 

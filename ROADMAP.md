@@ -1736,7 +1736,7 @@ and logs the result in CHANGELOG.md.
     One drive-by fix: the multi-approver quorum parent checkbox was
     still unchecked although both slices are complete — now [x].
 
-- [ ] **Restricted-asset issuance** — the mock accepts `$`-prefixed
+- [x] **Restricted-asset issuance** — the mock accepts `$`-prefixed
   names on issue as a stand-in for ravend's `issuerestrictedasset`
   (v0.47.0), but no route exists to actually issue a restricted asset
   with a verifier string, so a restricted asset can only come into
@@ -1746,6 +1746,53 @@ and logs the result in CHANGELOG.md.
   allowlist, name pattern applied after the leading `$`), with the
   verifier string carried on `execParams` and replayed at approval
   time, and the funding check covering the restricted-issuance fee.
+  - [x] 2026-12-09 — v0.55.0 restricted-asset issuance (item complete):
+    new `issueRestrictedAsset` on the node seam (mock enforces the `$`
+    shape, the verifier-string grammar — a boolean expression over
+    `#QUALIFIER` tags, empty means no restriction — and the 100 RVN
+    issuance fee plus the estimated miner fee; the real client calls
+    ravend's `issuerestrictedasset` with the positional params), `POST
+    /v1/assets/issue-restricted` and the `issue_restricted_asset` MCP
+    tool, new `issue_restricted` intent kind evaluated exactly like an
+    issue (per-op cap, shared 24h issue budget, approval threshold,
+    allowlist, name pattern applied after the leading `$`) except the
+    verifier string is carried on `execParams` (uppercased, like
+    qualifier names) and replayed at approval time — a held issue
+    approves with the verifier it was submitted with. `simulate`
+    accepts `op: 'restricted'` (verifier carried, never validated
+    there — the node validates it at execution, like an unknown
+    sub-asset parent). The issued asset is recorded in the restricted
+    set with its verifier string on `AssetInfo`, so it can be frozen
+    and unfrozen like any restricted asset; the mock's plain-issue `$`
+    stand-in stays for the freeze/unfreeze suites and records no
+    verifier. Verified with new `pnpm test:restricted-issue` (106
+    checks — verifier-grammar units, mock units incl. the exact
+    10,000,005,000 sat fee debit and the 0-RVN throw leaving no asset,
+    stubbed-fetch real-client units proving the `issuerestrictedasset`
+    params, and booted-API integrations — ALLOW + verifier recorded +
+    freeze/unfreeze of the issued asset, duplicate/bad-verifier 502s,
+    bad bodies, hold → approve replays the verifier, deny, threshold
+    hold, blocked dest, issue cap, budget consumption, per-kind 429,
+    simulate zero-side-effect proofs with the 10000005000 sat funding
+    requirement, and a 0-RVN API proving the funding DENY on submit
+    and in simulate), a new MCP smoke section (34), and
+    `pnpm test:langchain` (36 tools, client + tool restricted shape);
+    demo, mcp-smoke, approvals, telegram-callback, simulate, reissue,
+    subasset, unique, presets, anomaly, store, archive, migrations,
+    partition, webhooks, ratelimit, metrics, prometheus, quorum, auth,
+    mcp-auth, openapi, docs, hold-aging, policy-history, funding,
+    funding-gate, miner-fee, wallet, guardrail, wallets,
+    per-address-assets, agent-wallets, hold-expiry, registry, freeze,
+    unfreeze, tag-check, tag-assign, cli, langchain suites still green.
+    One doc correction found while testing: the freeze/unfreeze README
+    claimed the default pattern rejects `$`, but `nameMatchesPattern`
+    strips the leading `$` before testing (like `#` for tags), so the
+    default pattern matches the remainder and never blocked a freeze —
+    the claim was never tested. The README now states the accurate
+    semantics for restricted issuance and freeze (the same strip-first
+    rule); the tag section carries the same loose wording and is left
+    for a later slice. The restricted-assets item is complete; the
+    next top item is qualifier asset issuance.
 - [ ] **Qualifier asset issuance** — the mock does not enforce that the
   qualifier asset itself was issued (v0.50.0) because no route exists
   to create one, so any well-formed `#NAME` counts as an existing

@@ -164,6 +164,35 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def issue_restricted_asset(
+        name: str,
+        qty: str,
+        to_address: str,
+        units: Optional[int] = None,
+        reissuable: Optional[bool] = None,
+        ipfs_hash: Optional[str] = None,
+        verifier_string: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+    ) -> str:
+        """Issue a restricted asset ($NAME) with a verifier string — a
+        boolean expression over #QUALIFIER tags (e.g. "#KYC & #ACCREDITED")
+        a transfer of this asset must satisfy. Policy-gated like an issue.
+        Funding gate: a policy ALLOW the wallet cannot fund (too little
+        RVN for the 100 RVN fee) comes back as DENY with
+        INSUFFICIENT_RVN_BALANCE instead of executing. IPFS metadata gate:
+        when a gateway is configured, a policy ALLOW whose ipfs_hash does
+        not resolve through it (or whose fetched content misses
+        expected_sha256) comes back as DENY with
+        IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH instead of
+        minting against a dead hash."""
+        try:
+            return _dump(client.issue_restricted_asset(
+                name, qty, to_address, units, reissuable, ipfs_hash,
+                verifier_string, expected_sha256))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def freeze_asset_address(name: str, address: str) -> str:
         """Freeze an address for a restricted Ravencoin asset ($NAME), so
         it can no longer send or receive that asset until unfrozen.
@@ -251,20 +280,21 @@ def build_tools(client: RvnApiClient) -> list:
         destination: str,
         ipfs_hash: Optional[str] = None,
         new_ipfs_hash: Optional[str] = None,
+        verifier_string: Optional[str] = None,
         expected_sha256: Optional[str] = None,
     ) -> str:
         """Dry-run an intent through the policy engine and return the
         decision it WOULD get (ALLOW / REQUIRE_APPROVAL / DENY with reason
         codes) — without persisting anything, recording spend, touching the
         audit chain, or executing. op is issue, transfer, reissue, subasset,
-        unique, freeze, unfreeze, addtag, or removetag. Balance-aware: a policy ALLOW the wallet cannot fund
+        unique, restricted, freeze, unfreeze, addtag, or removetag. Balance-aware: a policy ALLOW the wallet cannot fund
         comes back as DENY with INSUFFICIENT_ASSET_BALANCE /
         INSUFFICIENT_RVN_BALANCE and a funding object — the requirement
         includes the estimated miner fee (issuance fee plus miner fee for
         a supply-creating op; asset qty plus the miner fee as a second
         RVN leg for a transfer). IPFS metadata: when a gateway is
         configured and the intent carries an ipfs hash (ipfs_hash for
-        issue / subasset / unique, new_ipfs_hash for reissue), a dead hash
+        issue / subasset / unique / restricted, new_ipfs_hash for reissue), a dead hash
         or a digest mismatch (expected_sha256) comes back as DENY with
         IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a metadata
         object. Always simulate
@@ -278,6 +308,7 @@ def build_tools(client: RvnApiClient) -> list:
                     destination,
                     ipfs_hash=ipfs_hash,
                     new_ipfs_hash=new_ipfs_hash,
+                    verifier_string=verifier_string,
                     expected_sha256=expected_sha256,
                 )
             )
@@ -574,6 +605,7 @@ def build_tools(client: RvnApiClient) -> list:
         reissue_asset,
         issue_subasset,
         issue_unique,
+        issue_restricted_asset,
         freeze_asset_address,
         unfreeze_asset_address,
         add_tag,

@@ -205,6 +205,43 @@ export class RvnRpcClient implements RvnNode {
     return this.call<string>('issueunique', [root, [tag], opts.ipfsHash ?? '', opts.toAddress, '']);
   }
 
+  async issueRestrictedAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    verifierString?: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // issuerestrictedasset "asset_name" qty "to_address" "change_address"
+    // units reissuable has_ipfs "ipfs_hash" "verifier_string" — a wallet
+    // RPC, like issue (no base:true). Params are positional, so the
+    // verifier string rides after the ipfs hash: an issue with no hash
+    // still passes '' for it. fromAddress is ignored here like on issue
+    // (see above): ravend pays the 100 RVN fee from the wallet pool, so
+    // on a real node the funding check — which requires the same RVN —
+    // is the enforcement point. NOTE: implemented against the
+    // documented RPC shape and not verified against a live ravend on
+    // this VM (no live node here) — the mock leg and the stubbed-fetch
+    // units in `pnpm test:restricted-issue` are what the suite
+    // exercises.
+    const hasIpfs = opts.ipfsHash !== undefined;
+    const params: unknown[] = [
+      opts.name,
+      Number(opts.qty),
+      opts.toAddress,
+      '',
+      opts.units ?? 0,
+      opts.reissuable ?? true,
+      hasIpfs,
+      opts.ipfsHash ?? '',
+      opts.verifierString ?? '',
+    ];
+    return this.call<string>('issuerestrictedasset', params);
+  }
+
   async freezeAddress(opts: {
     name: string;
     address: string;

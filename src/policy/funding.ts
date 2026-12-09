@@ -4,8 +4,8 @@
  * funding check answers "can the wallet pay for it".
  *
  *   - a transfer needs the wallet to hold at least qty of the asset
- *   - a supply-creating op (issue / reissue / sub-asset / unique) needs
- *     the wallet to hold enough RVN for the issuance fee
+ *   - a supply-creating op (issue / reissue / sub-asset / unique /
+ *     restricted) needs the wallet to hold enough RVN for the issuance fee
  *   - a freeze (v0.47.0) / unfreeze (v0.48.0) needs no asset and pays no
  *     issuance fee — only enough RVN for the estimated miner fee
  *   - a tag assignment (v0.50.0, addtag / removetag) is the same: no
@@ -21,8 +21,8 @@
  *
  * The fees are Ravencoin consensus issuance fees, in RVN base units
  * (1 RVN = 10^8 base units): issue 500 RVN, reissue 100 RVN, sub-asset
- * 100 RVN, unique asset 5 RVN. They are chain constants, not policy —
- * the policy engine never sees them.
+ * 100 RVN, unique asset 5 RVN, restricted asset 100 RVN. They are chain
+ * constants, not policy — the policy engine never sees them.
  *
  * On top of the issuance fee, every transaction pays a variable
  * per-transaction miner fee (v0.39.0): the node is asked for its current
@@ -48,15 +48,16 @@ export const RVN_BASE_UNITS_PER_COIN = 100_000_000n;
 /**
  * Issuance fees in RVN base units. Ravencoin consensus: issuing a new
  * asset costs 500 RVN, reissuing 100 RVN, issuing a sub-asset 100 RVN,
- * issuing a unique asset 5 RVN.
+ * issuing a unique asset 5 RVN, issuing a restricted asset 100 RVN.
  */
 export const ISSUANCE_FEE_BASE_UNITS = {
   issue_asset: 500n * RVN_BASE_UNITS_PER_COIN,
   reissue_asset: 100n * RVN_BASE_UNITS_PER_COIN,
   issue_subasset: 100n * RVN_BASE_UNITS_PER_COIN,
   issue_unique: 5n * RVN_BASE_UNITS_PER_COIN,
+  issue_restricted: 100n * RVN_BASE_UNITS_PER_COIN,
 } as const satisfies Record<
-  'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique',
+  'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted',
   bigint
 >;
 
@@ -76,6 +77,7 @@ export const ESTIMATED_TX_SIZE_VBYTES = {
   reissue_asset: 400,
   issue_subasset: 500,
   issue_unique: 400,
+  issue_restricted: 500,
   transfer_asset: 350,
   freeze_asset_address: 350,
   unfreeze_asset_address: 350,

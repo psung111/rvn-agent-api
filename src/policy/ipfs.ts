@@ -115,16 +115,17 @@ export function ipfsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): IpfsCon
 
 /**
  * The IPFS hash an intent would attach, if any. Issue / sub-asset /
- * unique carry `execParams.ipfsHash`; a reissue replaces the hash, so
- * its `execParams.newIpfsHash` is what gets verified. Every other kind
- * carries no hash.
+ * unique / restricted carry `execParams.ipfsHash`; a reissue replaces the
+ * hash, so its `execParams.newIpfsHash` is what gets verified. Every
+ * other kind carries no hash.
  */
 export function ipfsHashFor(intent: RvnIntent): string | undefined {
   if (intent.kind === 'reissue_asset') return intent.execParams?.newIpfsHash;
   if (
     intent.kind === 'issue_asset' ||
     intent.kind === 'issue_subasset' ||
-    intent.kind === 'issue_unique'
+    intent.kind === 'issue_unique' ||
+    intent.kind === 'issue_restricted'
   ) {
     return intent.execParams?.ipfsHash;
   }

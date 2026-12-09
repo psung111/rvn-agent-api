@@ -546,6 +546,21 @@ async function main() {
         fromAddress,
       });
     }
+    if (intent.kind === 'issue_restricted') {
+      // A restricted asset is `$`-prefixed and carries its verifier
+      // string (captured on execParams at submit time, so a held intent
+      // replays the same verifier at approval time).
+      return walletNode.issueRestrictedAsset({
+        name: intent.assetName,
+        qty: intent.qtyBaseUnits,
+        toAddress: intent.destination,
+        units: p.units,
+        reissuable: p.reissuable,
+        ipfsHash: p.ipfsHash,
+        verifierString: p.verifierString,
+        fromAddress,
+      });
+    }
     if (intent.kind === 'freeze_asset_address') {
       // A freeze has no quantity: the destination IS the address being
       // frozen for the restricted asset.
@@ -1369,6 +1384,65 @@ async function main() {
   });
 
   /**
+   * Issue a restricted asset (Ravencoin `$NAME`) with a verifier string,
+   * policy-gated exactly like an issue (per-op cap, 24h issue budget,
+   * approval threshold, destination allowlist) — except the name is
+   * `$`-prefixed (the root may itself be a restricted sub-asset, e.g.
+   * `$PARENT/CHILD`) and the asset-name pattern is applied to the name
+   * after the leading `$`, so the default pattern denies every
+   * restricted issue until the operator opts in with a pattern like
+   * `^\$?[A-Z0-9._]{3,30}$`. The verifier string is a boolean expression
+   * over `#QUALIFIER` tags (e.g. `#KYC & #ACCREDITED`) a transfer of
+   * this asset must satisfy; it is carried on `execParams` and replayed
+   * at approval time, so a held intent issues with the verifier it was
+   * submitted with. The funding gate covers the 100 RVN restricted
+   * issuance fee plus the estimated miner fee. Unknown verifier syntax
+   * or a duplicate name fails at the node with a 502, like reissue's
+   * unknown asset.
+   */
+  app.post('/v1/assets/issue-restricted', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const { name, qty, toAddress } = b;
+    if (
+      typeof name !== 'string' || !name ||
+      typeof qty !== 'string' || !qty ||
+      typeof toAddress !== 'string' || !toAddress
+    ) {
+      return reply.code(400).send({ error: 'name, qty and toAddress are required' });
+    }
+    if (!name.startsWith('$')) {
+      return reply.code(400).send({
+        error: "restricted asset names start with '$' (e.g. $MYCOIN); use /v1/assets/issue for a plain asset",
+      });
+    }
+    if (b.verifierString !== undefined && typeof b.verifierString !== 'string') {
+      return reply.code(400).send({ error: 'verifierString must be a string when given' });
+    }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
+    const resolved = await resolveAgentId(req, b.agentId);
+    if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    const intent: RvnIntent = {
+      id: randomUUID(),
+      agentId: resolved.agentId,
+      kind: 'issue_restricted',
+      assetName: name.toUpperCase(),
+      qtyBaseUnits: qty,
+      destination: toAddress,
+      requestedAtMs: Date.now(),
+      execParams: {
+        units: b.units !== undefined ? Number(b.units) : 0,
+        reissuable: !((b.reissuable as unknown) === false || b.reissuable === 'false'),
+        ipfsHash: typeof b.ipfsHash === 'string' ? b.ipfsHash : undefined,
+        verifierString:
+          typeof b.verifierString === 'string' && b.verifierString ? b.verifierString.toUpperCase() : undefined,
+        expectedSha256: expected.value,
+      },
+    };
+    return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
+  });
+
+  /**
    * Freeze an address for a restricted asset (v0.47.0): after this the
    * address can no longer send or receive that asset until it is
    * unfrozen. Policy-gated exactly
@@ -1779,8 +1853,8 @@ async function main() {
   app.post('/v1/intents/simulate', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string>;
     const op = b.op;
-    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'freeze' && op !== 'unfreeze' && op !== 'addtag' && op !== 'removetag') {
-      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', 'addtag' or 'removetag'" });
+    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'restricted' && op !== 'freeze' && op !== 'unfreeze' && op !== 'addtag' && op !== 'removetag') {
+      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'restricted', 'freeze', 'unfreeze', 'addtag' or 'removetag'" });
     }
     const assetName = String(b.assetName ?? b.name ?? '').toUpperCase();
     const destination = String(b.destination ?? b.toAddress ?? '');
@@ -1812,6 +1886,14 @@ async function main() {
       op === 'reissue'
         ? (typeof b.newIpfsHash === 'string' && b.newIpfsHash ? b.newIpfsHash : undefined)
         : (typeof b.ipfsHash === 'string' && b.ipfsHash ? b.ipfsHash : undefined);
+    // A restricted simulation carries the verifier string the issue
+    // would record, so the simulated intent has the same shape as a
+    // real one (it is never executed, so the string is not validated
+    // here — the node validates it at execution time).
+    const simVerifier =
+      op === 'restricted' && typeof b.verifierString === 'string' && b.verifierString
+        ? b.verifierString.toUpperCase()
+        : undefined;
     const intent: RvnIntent = {
       id: `sim-${randomUUID()}`,
       agentId: resolved.agentId,
@@ -1820,6 +1902,7 @@ async function main() {
         : op === 'reissue' ? 'reissue_asset'
         : op === 'subasset' ? 'issue_subasset'
         : op === 'unique' ? 'issue_unique'
+        : op === 'restricted' ? 'issue_restricted'
         : op === 'freeze' ? 'freeze_asset_address'
         : op === 'unfreeze' ? 'unfreeze_asset_address'
         : op === 'addtag' ? 'add_tag'
@@ -1829,10 +1912,11 @@ async function main() {
       qtyBaseUnits: String(qty),
       destination,
       requestedAtMs: Date.now(),
-      ...(simIpfsHash !== undefined || expected.value !== undefined
+      ...(simIpfsHash !== undefined || expected.value !== undefined || simVerifier !== undefined
         ? {
             execParams: {
               ...(op === 'reissue' ? { newIpfsHash: simIpfsHash } : { ipfsHash: simIpfsHash }),
+              ...(simVerifier !== undefined ? { verifierString: simVerifier } : {}),
               expectedSha256: expected.value,
             },
           }

@@ -238,6 +238,42 @@ class RvnApiClient:
             body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/issue-unique", body)
 
+    def issue_restricted_asset(
+        self,
+        name: str,
+        qty: str,
+        to_address: str,
+        units: Optional[int] = None,
+        reissuable: Optional[bool] = None,
+        ipfs_hash: Optional[str] = None,
+        verifier_string: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Issue a restricted asset (``$NAME``) with a verifier string —
+        a boolean expression over ``#QUALIFIER`` tags (e.g.
+        ``"#KYC & #ACCREDITED"``) a transfer of this asset must satisfy.
+        Policy-gated like an issue. A policy ALLOW the wallet cannot
+        fund (too little RVN for the 100 RVN fee) comes back as DENY
+        with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        body: dict[str, Any] = {
+            "name": name,
+            "qty": qty,
+            "toAddress": to_address,
+            "agentId": agent_id or self.agent_id,
+        }
+        if units is not None:
+            body["units"] = units
+        if reissuable is not None:
+            body["reissuable"] = reissuable
+        if ipfs_hash is not None:
+            body["ipfsHash"] = ipfs_hash
+        if verifier_string is not None:
+            body["verifierString"] = verifier_string
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
+        return self._call("POST", "/v1/assets/issue-restricted", body)
+
     def freeze_asset_address(
         self,
         name: str,
@@ -378,12 +414,13 @@ class RvnApiClient:
         agent_id: Optional[str] = None,
         ipfs_hash: Optional[str] = None,
         new_ipfs_hash: Optional[str] = None,
+        verifier_string: Optional[str] = None,
         expected_sha256: Optional[str] = None,
     ) -> dict[str, Any]:
         """Dry-run an intent: returns the decision with zero side effects.
 
         ``op`` is one of ``issue`` | ``transfer`` | ``reissue`` |
-        ``subasset`` | ``unique`` | ``freeze`` | ``unfreeze`` | ``addtag`` |
+        ``subasset`` | ``unique`` | ``restricted`` | ``freeze`` | ``unfreeze`` | ``addtag`` |
         ``removetag``. The returned decision id is namespaced
         ``sim-`` and can never be approved or denied. Balance-aware: a
         policy ALLOW the wallet cannot fund (asset balance too low for a
@@ -392,7 +429,7 @@ class RvnApiClient:
         INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE,
         with a ``funding`` object carrying the requirement and the balance
         seen. IPFS metadata: when a gateway is configured and the intent
-        carries an ipfs hash (``ipfs_hash`` for issue / subasset / unique,
+        carries an ipfs hash (``ipfs_hash`` for issue / subasset / unique / restricted,
         ``new_ipfs_hash`` for reissue), the hash is verified to resolve
         through the gateway — and, when ``expected_sha256`` is given, the
         fetched content is hashed and compared. A dead hash or a digest
@@ -411,6 +448,8 @@ class RvnApiClient:
             body["ipfsHash"] = ipfs_hash
         if new_ipfs_hash is not None:
             body["newIpfsHash"] = new_ipfs_hash
+        if verifier_string is not None:
+            body["verifierString"] = verifier_string
         if expected_sha256 is not None:
             body["expectedSha256"] = expected_sha256
         return self._call(

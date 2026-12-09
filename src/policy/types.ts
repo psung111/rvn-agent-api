@@ -6,7 +6,7 @@
  */
 
 export type DecisionKind = 'ALLOW' | 'REQUIRE_APPROVAL' | 'DENY';
-export type IntentKind = 'issue_asset' | 'transfer_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag';
+export type IntentKind = 'issue_asset' | 'transfer_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag';
 
 export interface RvnIntent {
   id: string;
@@ -39,6 +39,11 @@ export interface RvnIntent {
     newUnits?: number;
     /** reissue: replace the asset's IPFS/Txid hash */
     newIpfsHash?: string;
+    /** issue_restricted: the verifier string (a boolean expression over
+        #QUALIFIER tags, e.g. "#KYC & #ACCREDITED") a transfer of this
+        restricted asset must satisfy; empty means no restriction beyond
+        the asset being restricted. Replayed at approval time. */
+    verifierString?: string;
   };
 }
 

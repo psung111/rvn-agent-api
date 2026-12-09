@@ -72,6 +72,7 @@ export const KNOWN_RATE_LIMIT_KINDS: readonly IntentKind[] = [
   'reissue_asset',
   'issue_subasset',
   'issue_unique',
+  'issue_restricted',
   'freeze_asset_address',
   'unfreeze_asset_address',
   'add_tag',

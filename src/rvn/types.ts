@@ -5,6 +5,10 @@ export interface AssetInfo {
   units: number;
   reissuable: boolean;
   ipfsHash?: string;
+  /** Restricted assets only (v0.55.0): the verifier string recorded at
+      issuance — a boolean expression over #QUALIFIER tags a transfer of
+      this asset must satisfy; empty/absent means no tag restriction. */
+  verifierString?: string;
 }
 
 export interface ChainInfo {
@@ -106,6 +110,30 @@ export interface RvnNode {
     name: string;
     toAddress: string;
     ipfsHash?: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
+  /**
+   * Issue a restricted asset: name is `$`-prefixed and carries a
+   * verifier string — a boolean expression over `#QUALIFIER` tags
+   * (e.g. `#KYC & #ACCREDITED`) that a transfer of this asset must
+   * satisfy. The real client calls ravend's `issuerestrictedasset`
+   * (a wallet RPC, like issue); the mock enforces the `$` shape, the
+   * verifier syntax, and records the asset in the restricted set so
+   * `freezeAddress` can enforce it — the plain `issueAsset` stand-in
+   * that accepted `$` names before this verb existed stays for the
+   * freeze/unfreeze suites, but it records no verifier string.
+   * Throws on an existing name, a malformed name or verifier, or
+   * insufficient RVN for the 100 RVN issuance fee plus the miner fee.
+   * Returns the txid.
+   */
+  issueRestrictedAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    verifierString?: string;
     fromAddress?: string;
   }): Promise<string>; // txid
   /**

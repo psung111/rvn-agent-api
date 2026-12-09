@@ -66,6 +66,79 @@ function mockChainFromEnv(): string {
 }
 
 /**
+ * A verifier string is a boolean expression over `#QUALIFIER` tags
+ * (ravend's `issuerestrictedasset` verifier_string, e.g.
+ * `#KYC & #ACCREDITED`, `!(#A | #B)`). An empty string means no tag
+ * restriction — ravend's default. This validates the shape the mock
+ * enforces at issuance: qualifier refs are `#` plus one or more
+ * slash-separated segments of 3..30 `[A-Z0-9._]` chars (the on-chain
+ * qualifier-name rule), combined with `&`, `|` and `!` and balanced
+ * parentheses — nothing else. Grammar: expr := or; or := and ('|'
+ * and)*; and := unary ('&' unary)*; unary := '!' unary | primary;
+ * primary := qualifier | '(' expr ')'.
+ */
+export function isValidVerifierString(value: string): boolean {
+  type Token = { kind: 'qual' | 'op' | 'lp' | 'rp'; text: string };
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < value.length) {
+    const ch = value[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n') { i++; continue; }
+    if (ch === '&' || ch === '|' || ch === '!') { tokens.push({ kind: 'op', text: ch }); i++; continue; }
+    if (ch === '(') { tokens.push({ kind: 'lp', text: ch }); i++; continue; }
+    if (ch === ')') { tokens.push({ kind: 'rp', text: ch }); i++; continue; }
+    if (ch === '#') {
+      const m = /^#[A-Z0-9._]{3,30}(\/[A-Z0-9._]{3,30})*/.exec(value.slice(i));
+      if (!m) return false;
+      tokens.push({ kind: 'qual', text: m[0] });
+      i += m[0].length;
+      continue;
+    }
+    return false;
+  }
+  if (tokens.length === 0) return true; // empty verifier: no restriction
+  let pos = 0;
+  const parseExpr = (): boolean => parseOr();
+  const parseOr = (): boolean => {
+    if (!parseAnd()) return false;
+    while (pos < tokens.length && tokens[pos].text === '|') {
+      pos++;
+      if (!parseAnd()) return false;
+    }
+    return true;
+  };
+  const parseAnd = (): boolean => {
+    if (!parseUnary()) return false;
+    while (pos < tokens.length && tokens[pos].text === '&') {
+      pos++;
+      if (!parseUnary()) return false;
+    }
+    return true;
+  };
+  const parseUnary = (): boolean => {
+    if (pos < tokens.length && tokens[pos].text === '!') {
+      pos++;
+      return parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parsePrimary = (): boolean => {
+    if (pos >= tokens.length) return false;
+    const t = tokens[pos];
+    if (t.kind === 'qual') { pos++; return true; }
+    if (t.kind === 'lp') {
+      pos++;
+      if (!parseExpr()) return false;
+      if (pos >= tokens.length || tokens[pos].kind !== 'rp') return false;
+      pos++;
+      return true;
+    }
+    return false;
+  };
+  return parseExpr() && pos === tokens.length;
+}
+
+/**
  * State of one mock wallet: its own RVN balances (per address) and its
  * own asset holdings (per asset, per address). Two wallets never share
  * a balance — an agent's wallet cannot spend another's RVN or assets,
@@ -206,7 +279,7 @@ export class MockRvnNode implements RvnNode {
   }
 
   /** Estimated miner fee for an op at this mock's fee rate; 0 when the rate is unestimable — the check degrades to fee-only, so execution must too. */
-  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag'): bigint {
+  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag'): bigint {
     if (this.registry.feeRate === null) return 0n;
     return BigInt(estimateMinerFeeBaseUnits(kind, this.registry.feeRate.toString()));
   }
@@ -368,10 +441,13 @@ export class MockRvnNode implements RvnNode {
     const name = opts.name.toUpperCase();
     if (this.registry.assets.has(name)) throw new Error(`asset ${name} already exists`);
     // Restricted assets (v0.47.0) carry a leading `$` — the mock accepts
-    // them here as a stand-in for ravend's `issuerestrictedasset` (the
-    // API has no restricted-issuance route yet; a `$` name reaches the
-    // mock only when the agent's assetNamePattern allows it), and records
-    // them in the restricted set so `freezeAddress` can enforce it.
+    // them here as a stand-in for ravend's `issuerestrictedasset` (a `$`
+    // name reaches the mock only when the agent's assetNamePattern
+    // allows it), and records them in the restricted set so
+    // `freezeAddress` can enforce it. The stand-in stays for the
+    // freeze/unfreeze suites, which set up restricted assets through
+    // it — the policy-gated route is `issueRestrictedAsset` (v0.55.0),
+    // which additionally validates and records the verifier string.
     if (!/^\$?[A-Z0-9._]{3,30}$/.test(name)) throw new Error(`invalid asset name ${name}`);
     const qty = BigInt(opts.qty);
     if (qty <= 0n) throw new Error('qty must be positive');
@@ -732,6 +808,60 @@ export class MockRvnNode implements RvnNode {
       ipfsHash: opts.ipfsHash,
     });
     this.creditAsset(name, opts.toAddress, 1n);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
+  }
+
+  /**
+   * Issue a restricted asset (v0.55.0): the mock half of ravend's
+   * `issuerestrictedasset` — a `$`-prefixed name carrying a verifier
+   * string, recorded in the restricted set so `freezeAddress` can
+   * enforce it (a plain `issueAsset` `$` name lands in the same set
+   * but records no verifier). The name is exactly one leading `$`
+   * plus slash-separated segments of 3..30 asset-alphabet chars; the
+   * verifier must be a valid boolean expression over `#QUALIFIER`
+   * tags (empty means no tag restriction). The 100 RVN issuance fee
+   * plus the estimated miner fee is paid only once the issue actually
+   * happens — a validation failure above throws before any fee is
+   * charged, exactly as a failed ravend RPC broadcasts no transaction.
+   */
+  async issueRestrictedAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    verifierString?: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.name.toUpperCase();
+    const segments = name.slice(1).split('/');
+    if (
+      !name.startsWith('$') || name.startsWith('$$') ||
+      segments.some((s) => !/^[A-Z0-9._]{3,30}$/.test(s))
+    ) {
+      throw new Error(`invalid restricted asset name ${name}`);
+    }
+    if (this.registry.assets.has(name)) throw new Error(`asset ${name} already exists`);
+    const verifier = (opts.verifierString ?? '').toUpperCase();
+    if (!isValidVerifierString(verifier)) {
+      throw new Error(`invalid verifier string ${JSON.stringify(verifier)}`);
+    }
+    const qty = BigInt(opts.qty);
+    if (qty <= 0n) throw new Error('qty must be positive');
+    this.payIssuanceFee('issue_restricted', 'restricted-asset issue', opts.fromAddress);
+    this.state.addresses.add(opts.toAddress);
+    this.registry.assets.set(name, {
+      name,
+      amount: opts.qty,
+      units: opts.units ?? 0,
+      reissuable: opts.reissuable ?? true,
+      ipfsHash: opts.ipfsHash,
+      ...(verifier !== '' ? { verifierString: verifier } : {}),
+    });
+    this.registry.restrictedAssets.add(name);
+    this.creditAsset(name, opts.toAddress, qty);
     this.registry.blocks += 1;
     return `mock-txid-${randomUUID()}`;
   }

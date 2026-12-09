@@ -7,6 +7,7 @@
  *   - issue_asset      -> POST /v1/assets/issue
  *   - issue_subasset   -> POST /v1/assets/issue-subasset
  *   - issue_unique     -> POST /v1/assets/issue-unique
+ *   - issue_restricted_asset -> POST /v1/assets/issue-restricted
  *   - freeze_asset_address -> POST /v1/assets/freeze
  *   - unfreeze_asset_address -> POST /v1/assets/unfreeze
  *   - add_tag              -> POST /v1/assets/add-tag
@@ -159,6 +160,37 @@ const TOOLS: ToolDef[] = [
         expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
       },
       required: ['name', 'toAddress'],
+    },
+  },
+  {
+    name: 'issue_restricted_asset',
+    description:
+      'Issue a restricted Ravencoin asset ($NAME) with a verifier string through the policy engine ' +
+      '(POST /v1/assets/issue-restricted). The name is $-prefixed (e.g. $MYCOIN, or $PARENT/CHILD ' +
+      'for a restricted sub-asset); policy treats it like an issue — same per-op cap, 24h issue ' +
+      'budget, approval threshold, and destination allowlist — with the asset-name pattern applied ' +
+      'to the name after the $. The verifierString is a boolean expression over #QUALIFIER tags ' +
+      '(e.g. "#KYC & #ACCREDITED") that a transfer of this asset must satisfy; it is recorded on ' +
+      'the asset at issuance and replayed at approval time for held intents. Funding gate: a policy ' +
+      'ALLOW the wallet cannot fund (too little RVN for the 100 RVN fee) is refused with a 403 DENY ' +
+      '(INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: when a gateway is ' +
+      'configured, a policy ALLOW whose ipfsHash does not resolve through it (or whose fetched ' +
+      'content misses expectedSha256) is refused with a 403 DENY (IPFS_METADATA_UNRESOLVABLE / ' +
+      'IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Restricted asset name, e.g. $MYCOIN (must start with $)' },
+        qty: { type: 'string', description: 'Quantity in base units (decimal string)' },
+        toAddress: { type: 'string', description: 'Destination address' },
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        units: { type: 'number', description: 'Decimal places (default 0)' },
+        reissuable: { type: 'boolean', description: 'Whether the asset can be reissued (default true)' },
+        ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset' },
+        verifierString: { type: 'string', description: 'Optional verifier string, e.g. "#KYC & #ACCREDITED" (empty means no tag restriction)' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
+      },
+      required: ['name', 'qty', 'toAddress'],
     },
   },
   {
@@ -316,15 +348,16 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'freeze', 'unfreeze', 'addtag', 'removetag', or 'transfer'" },
+        op: { type: 'string', description: "Operation to simulate: 'issue', 'reissue', 'subasset', 'unique', 'restricted', 'freeze', 'unfreeze', 'addtag', 'removetag', or 'transfer'" },
         agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
         assetName: { type: 'string', description: 'Asset name, e.g. MYCOIN (issue also accepts name)' },
         name: { type: 'string', description: 'Alias for assetName on issue' },
         qty: { type: 'string', description: 'Quantity in base units (decimal string)' },
         destination: { type: 'string', description: 'Destination address (issue also accepts toAddress)' },
         toAddress: { type: 'string', description: 'Alias for destination on issue' },
-        ipfsHash: { type: 'string', description: 'IPFS/Txid hash to verify (issue / subasset / unique)' },
+        ipfsHash: { type: 'string', description: 'IPFS/Txid hash to verify (issue / subasset / unique / restricted)' },
         newIpfsHash: { type: 'string', description: 'Replacement IPFS/Txid hash to verify (reissue)' },
+        verifierString: { type: 'string', description: 'Verifier string to record (restricted)' },
         expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content the hash should resolve to' },
       },
       required: ['op', 'qty'],
@@ -743,6 +776,25 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
     }
+    case 'issue_restricted_asset': {
+      const { status, body } = await api('/v1/assets/issue-restricted', {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: args.agentId ?? 'agent-1',
+          name: args.name,
+          qty: args.qty,
+          toAddress: args.toAddress,
+          units: args.units,
+          reissuable: args.reissuable,
+          ipfsHash: args.ipfsHash,
+          verifierString: args.verifierString,
+          expectedSha256: args.expectedSha256,
+        }),
+      });
+      const b = body as { decision?: { kind?: string } };
+      const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
+    }
     case 'freeze_asset_address': {
       const { status, body } = await api('/v1/assets/freeze', {
         method: 'POST',
@@ -864,6 +916,7 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
           toAddress: args.toAddress,
           ipfsHash: args.ipfsHash,
           newIpfsHash: args.newIpfsHash,
+          verifierString: args.verifierString,
           expectedSha256: args.expectedSha256,
         }),
       });
@@ -1055,7 +1108,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.54.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.55.0' },
       });
     }
     case 'notifications/initialized':

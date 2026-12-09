@@ -1,4 +1,91 @@
 # Changelog
+## 2026-12-09 — v0.55.0 (Restricted-asset issuance, item complete)
+
+- Restricted-asset issuance: `POST /v1/assets/issue-restricted` mints
+  a `$`-prefixed restricted asset with a verifier string through the
+  policy-gated flow, so a restricted asset no longer has to come into
+  being outside it (the mock's plain-issue `$` stand-in from v0.47.0
+  only ever recorded the name). New `issueRestrictedAsset` on the node
+  seam — the mock enforces the `$` shape (exactly one leading `$`,
+  slash-separated segments), the verifier-string grammar (a boolean
+  expression over `#QUALIFIER` tags — `&`, `|`, `!`, parentheses;
+  empty means no tag restriction), and the 100 RVN restricted
+  issuance fee plus the estimated miner fee; the real client calls
+  ravend's `issuerestrictedasset` with the positional params (wallet
+  RPC, like issue). New `issue_restricted` intent kind, evaluated
+  exactly like an issue (per-op cap, shared 24h issue budget,
+  approval threshold, allowlist, name pattern applied after the
+  leading `$`, issue quorum threshold, per-kind rate-limit bucket)
+  except the verifier string is carried on `execParams` (uppercased,
+  like qualifier names) and replayed at approval time — a held issue
+  approves with the verifier it was submitted with. The issued asset
+  is recorded in the restricted set with its verifier string on
+  `AssetInfo` (`GET /v1/assets/:name` shows it), so it can be frozen
+  and unfrozen like any restricted asset. `simulate` accepts
+  `op: 'restricted'` (the verifier rides along, never validated there
+  — the node validates it at execution, like an unknown sub-asset
+  parent), and the funding gate covers the 100 RVN fee + 5000 sat
+  miner fee (10,000,005,000 sat total at the default fee rate).
+- No new route or tool beyond the issuance verb itself: new
+  `issue_restricted_asset` MCP tool and LangChain client method + tool
+  (36 tools now), keeping the "adapters cover every route" invariant,
+  and the OpenAPI spec gained the route plus `op: 'restricted'` and the
+  new intent kind (the drift test covers them). `initialize` now
+  reports server version 0.55.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and the "Restricted assets" section now covers issuance.
+- New checks: `pnpm test:restricted-issue`
+  (`demo/restricted-issue-test.ts`, 106 checks — verifier-grammar
+  units, mock units incl. the exact 10,000,005,000 sat fee debit and
+  the 0-RVN throw leaving no asset, stubbed-fetch real-client units
+  proving the `issuerestrictedasset` params, and booted-API
+  integrations — ALLOW + verifier recorded + freeze/unfreeze of the
+  issued asset, duplicate/bad-verifier 502s, bad bodies, hold →
+  approve replays the verifier, deny, threshold hold, blocked dest,
+  issue cap, budget consumption, per-kind 429, simulate zero-side-
+  effect proofs with the 10000005000 sat funding requirement, and a
+  0-RVN API proving the funding DENY on submit and in simulate), a
+  new MCP smoke section (34), and `pnpm test:langchain` (36 tools,
+  client + tool restricted shape). `pnpm demo`, `pnpm mcp-smoke`,
+  `pnpm test:approvals`, `pnpm test:telegram-callback`,
+  `pnpm test:simulate`, `pnpm test:reissue`, `pnpm test:subasset`,
+  `pnpm test:unique`, `pnpm test:presets`, `pnpm test:anomaly`,
+  `pnpm test:store`, `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:tag-check`, `pnpm test:tag-assign`,
+  `pnpm test:cli`, `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:restricted-issue`
+  script. No local Postgres on this VM, so the Postgres live legs were
+  skipped (as in recent sessions); the slice needs no migration. The
+  real-node `issuerestrictedasset` path is implemented against the
+  documented RPC shape and is NOT verified against a live ravend (no
+  live node here) — the mock leg and the stubbed-fetch units are what
+  the suite exercises.
+- One doc correction found while testing: the freeze/unfreeze README
+  claimed the default pattern rejects `$`, but `nameMatchesPattern`
+  strips the leading `$` before testing (like `#` for tags), so the
+  default pattern matches the remainder and never blocked a freeze —
+  the claim was never tested. The README now states the accurate
+  semantics for restricted issuance and freeze (the same strip-first
+  rule); the tag section carries the same loose wording and is left
+  for a later slice.
+- The restricted-assets item is complete; the next top item is
+  qualifier asset issuance.
+
 ## 2026-12-08 — v0.54.0 (IPFS metadata re-check at approval time, slice 2 — item complete)
 
 - IPFS metadata re-check at approval time: the submit-time gate never
