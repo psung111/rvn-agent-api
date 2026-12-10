@@ -6,7 +6,7 @@
  */
 
 export type DecisionKind = 'ALLOW' | 'REQUIRE_APPROVAL' | 'DENY';
-export type IntentKind = 'issue_asset' | 'transfer_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag';
+export type IntentKind = 'issue_asset' | 'transfer_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'issue_qualifier' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag';
 
 export interface RvnIntent {
   id: string;

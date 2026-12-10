@@ -137,6 +137,29 @@ export interface RvnNode {
     fromAddress?: string;
   }): Promise<string>; // txid
   /**
+   * Issue a qualifier asset: name is `#`-prefixed (sub-qualifiers,
+   * e.g. `#PARENT/CHILD`, are slash-separated the same way). The real
+   * client calls ravend's `issuequalifierasset` (a wallet RPC, like
+   * issue); the mock enforces the `#` shape, records the asset in the
+   * qualifier set so `addTag` / `removeTag` can enforce that the
+   * qualifier was actually issued, and debits the 1000 RVN qualifier
+   * issuance fee plus the estimated miner fee. The qty is the
+   * policy/budget quantity the route carries (like issueRestrictedAsset);
+   * ravend's RPC takes no qty — on a real node the qualifier is issued
+   * with its fixed on-chain amount, so the qty is ignored there, like
+   * fromAddress. Throws on an existing name, a malformed name, or
+   * insufficient RVN for the fee. Returns the txid.
+   */
+  issueQualifierAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    fromAddress?: string;
+  }): Promise<string>; // txid
+  /**
    * Freeze an address for a restricted asset (v0.47.0): after this, the
    * address can no longer send or receive that asset until it is
    * unfrozen. `name` is the $-prefixed restricted asset, `address` the
@@ -202,10 +225,10 @@ export interface RvnNode {
    * not already hold the tag, and that a removetag target currently
    * holds it — throwing like ravend otherwise — and debits the
    * estimated miner fee only once the assignment has succeeded, so a
-   * failed call charges nothing. The mock does not enforce that the
-   * qualifier asset itself was issued (the API has no
-   `issuequalifierasset` route yet to create one), so any well-formed
-   * `#NAME` counts as an existing qualifier there; on a real node
+   * failed call charges nothing. The mock also enforces that the
+   * qualifier asset itself was issued (v0.56.0, via
+   * `issueQualifierAsset` — before that route existed, any well-formed
+   * `#NAME` counted as an existing qualifier there); on a real node
    * ravend enforces ownership of the qualifier itself. Returns the
    * txid. NOTE: implemented against the documented RPC shapes and not
    * verified against a live ravend on this VM (no live node here) —

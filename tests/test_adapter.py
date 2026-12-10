@@ -156,10 +156,10 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("36 tools built", len(tools) == 36, sorted(by_name))
+        check("37 tools built", len(tools) == 37, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
-               "issue_restricted_asset",
+               "issue_restricted_asset", "issue_qualifier_asset",
                "freeze_asset_address", "unfreeze_asset_address",
                "add_tag", "remove_tag",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
@@ -401,7 +401,12 @@ def main():
 
         # Tag assignment (v0.50.0): addtag / removetag through the
         # policy engine — DEST gains #KYC, then loses it; a second
-        # add (or remove) of the same tag is a 502.
+        # add (or remove) of the same tag is a 502. The qualifier must
+        # be issued first (v0.56.0): the mock enforces qualifier
+        # existence on addtag / removetag now.
+        qual = client.issue_qualifier_asset("#KYC", "100", own_address)
+        check("client issue_qualifier_asset ALLOW with txid (for tag assignment)",
+              qual["decision"]["kind"] == "ALLOW" and bool(qual.get("txid")), qual)
         tagged = client.add_tag("#KYC", DEST)
         check("client add_tag ALLOW with txid",
               tagged["decision"]["kind"] == "ALLOW" and bool(tagged.get("txid")), tagged)
@@ -469,6 +474,36 @@ def main():
               rstr_sim["decision"]["kind"] == "ALLOW"
               and rstr_sim.get("funding", {}).get("requiredBaseUnits") == "10000005000",
               rstr_sim)
+
+        # Qualifier issuance (v0.56.0): the #-prefixed asset comes into
+        # being through the policy-gated flow, so it can then be assigned
+        # with add_tag; a second issue of the same name is a 502. The #
+        # pattern from the freeze section above is still in force. The
+        # tool takes the extra params as plain arguments.
+        qual2 = client.issue_qualifier_asset(
+            "#LCQUAL", "100", own_address, units=2, ipfs_hash="QmLC")
+        check("client issue_qualifier_asset ALLOW with txid",
+              qual2["decision"]["kind"] == "ALLOW" and bool(qual2.get("txid")), qual2)
+        qual_info = client.get_asset("#LCQUAL")
+        check("client get_asset shows the qualifier (units, ipfs)",
+              qual_info.get("units") == 2 and qual_info.get("ipfsHash") == "QmLC",
+              qual_info)
+        try:
+            client.issue_qualifier_asset("#LCQUAL", "100", own_address)
+            check("client second qualifier issue raises 502", False, "no error raised")
+        except RvnApiError as err:
+            check("client second qualifier issue raises 502 (already exists)",
+                  err.status == 502 and "already exists" in err.message, err)
+        tool_qual = json.loads(by_name["issue_qualifier_asset"].invoke(
+            {"name": "#LCQUAL2", "qty": "100", "to_address": own_address}))
+        check("tool issue_qualifier_asset ALLOW with txid",
+              tool_qual["decision"]["kind"] == "ALLOW"
+              and bool(tool_qual.get("txid")), tool_qual)
+        qual_sim = client.simulate_intent("qualifier", "#LCQUAL3", "100", DEST)
+        check("client simulate op:qualifier ALLOW with the 1000 RVN fee",
+              qual_sim["decision"]["kind"] == "ALLOW"
+              and qual_sim.get("funding", {}).get("requiredBaseUnits") == "100000005000",
+              qual_sim)
 
         # Tag checks (v0.49.0): #KYC was assigned to DEST and removed
         # above, so the reads answer empty / false again — client +

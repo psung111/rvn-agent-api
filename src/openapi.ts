@@ -53,7 +53,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.55.0',
+    version: '0.56.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -473,6 +473,53 @@ export const openApiDocument = {
                   reissuable: { type: 'boolean', description: 'Whether the asset stays reissuable (default true).' },
                   ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset.' },
                   verifierString: { type: 'string', description: 'Optional verifier string, e.g. "#KYC & #ACCREDITED" (empty means no tag restriction).' },
+                  expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'ALLOW — executed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '202': { description: 'REQUIRE_APPROVAL — held for a human approver.', content: { 'application/json': { schema: { $ref: '#/components/schemas/HeldResult' } } } },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { description: 'DENY, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '429': { description: 'Rate limit exceeded.', content: { 'application/json': { schema: { $ref: '#/components/schemas/SubmitResult' } } } },
+          '502': { $ref: '#/components/responses/NodeFailed' },
+        },
+      },
+    },
+    '/v1/assets/issue-qualifier': {
+      post: {
+        tags: ['Assets'],
+        summary: 'Issue a qualifier asset (#NAME)',
+        description:
+          'Policy-gated like an issue, except the name is #-prefixed (the root may itself be a ' +
+          'sub-qualifier, e.g. #PARENT/CHILD) and the asset-name pattern is applied to the ' +
+          'name after the leading `#` (like addtag / removetag — the default pattern matches the ' +
+          'remainder, so it does not block a qualifier issue by itself; the documented opt-in ' +
+          'pattern is `^\\\\#?[A-Z0-9._]{3,30}$`). The issued qualifier is recorded in the ' +
+          'qualifier set, so addTag / removeTag can enforce that the qualifier was actually ' +
+          'issued. The funding gate covers the 1000 RVN qualifier issuance fee plus the ' +
+          'estimated miner fee. Malformed name or a duplicate name: 502. ' +
+          'When a gateway is configured, an `ipfsHash` is verified to resolve at submit time, and ' +
+          '`expectedSha256` (64 hex chars) checks the fetched content against a digest.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name', 'qty', 'toAddress'],
+                properties: {
+                  name: { type: 'string', description: 'Qualifier asset name, e.g. #KYC (must start with #).' },
+                  qty: { type: 'string', description: 'Quantity in base units (decimal string).' },
+                  toAddress: { type: 'string', description: 'Destination address.' },
+                  agentId: { type: 'string', description: 'Agent identity (default: the key\'s agent, or agent-1).' },
+                  units: { type: 'integer', description: 'Decimal places (default 0).' },
+                  reissuable: { type: 'boolean', description: 'Whether the asset stays reissuable (default true).' },
+                  ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset.' },
                   expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to; verified at submit time when a gateway is configured. A malformed value is a 400.' },
                 },
               },
@@ -1047,7 +1094,7 @@ export const openApiDocument = {
                 type: 'object',
                 required: ['op', 'qty', 'destination'],
                 properties: {
-                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique', 'restricted', 'freeze', 'unfreeze', 'addtag', 'removetag'], description: 'Operation to simulate.' },
+                  op: { type: 'string', enum: ['issue', 'transfer', 'reissue', 'subasset', 'unique', 'restricted', 'qualifier', 'freeze', 'unfreeze', 'addtag', 'removetag'], description: 'Operation to simulate.' },
                   assetName: { type: 'string', description: 'Asset name (alias: name).' },
                   name: { type: 'string', description: 'Alias for assetName.' },
                   qty: { type: 'string', description: 'Quantity in base units (decimal string). Defaults to "1" for op unique, freeze, unfreeze, addtag, or removetag.' },
@@ -1799,7 +1846,7 @@ export const openApiDocument = {
         properties: {
           id: { type: 'string' },
           agentId: { type: 'string' },
-          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'issue_restricted', 'freeze_asset_address', 'unfreeze_asset_address', 'add_tag', 'remove_tag'] },
+          kind: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'issue_restricted', 'issue_qualifier', 'freeze_asset_address', 'unfreeze_asset_address', 'add_tag', 'remove_tag'] },
           assetName: { type: 'string', description: 'Asset name, uppercased (e.g. MYCOIN, MYCOIN/REWARDS, ROOT#TAG, $MYCOIN, #KYC).' },
           qtyBaseUnits: { type: 'string', description: 'Quantity in base units (decimal string). Unique assets, freezes, unfreezes, and tag assignments are always "1".' },
           destination: { type: 'string', description: 'Destination address — for a freeze or unfreeze, the address being frozen / unfrozen; for a tag assignment, the address being tagged / untagged.' },
@@ -1808,9 +1855,9 @@ export const openApiDocument = {
             type: 'object',
             description: 'Extra node params captured at submit time and replayed at approval-time execution.',
             properties: {
-              units: { type: 'integer', description: 'issue/sub-asset/restricted: decimal places (default 0).' },
-              reissuable: { type: 'boolean', description: 'issue/sub-asset/restricted: stays reissuable (default true); reissue: flip the flag.' },
-              ipfsHash: { type: 'string', description: 'issue/sub-asset/unique/restricted: IPFS/Txid hash.' },
+              units: { type: 'integer', description: 'issue/sub-asset/restricted/qualifier: decimal places (default 0).' },
+              reissuable: { type: 'boolean', description: 'issue/sub-asset/restricted/qualifier: stays reissuable (default true); reissue: flip the flag.' },
+              ipfsHash: { type: 'string', description: 'issue/sub-asset/unique/restricted/qualifier: IPFS/Txid hash.' },
               newUnits: { type: 'integer', minimum: 0, maximum: 8, description: 'reissue: replace the decimal places.' },
               newIpfsHash: { type: 'string', description: 'reissue: replace the IPFS/Txid hash.' },
               verifierString: { type: 'string', description: 'issue_restricted: the verifier string recorded at issuance.' },

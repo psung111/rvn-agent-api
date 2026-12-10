@@ -59,6 +59,7 @@ verifies clean.
 | POST | `/v1/assets/issue-subasset` | issue a sub-asset under an existing parent (policy-gated like an issue; name must contain `/`) |
 | POST | `/v1/assets/issue-unique` | issue a unique asset, `ROOT#TAG` (policy-gated like an issue; singleton — qty fixed at 1) |
 | POST | `/v1/assets/issue-restricted` | issue a restricted asset, `$NAME`, with a verifier string (policy-gated like an issue; name must start with `$`) |
+| POST | `/v1/assets/issue-qualifier` | issue a qualifier asset, `#NAME` (policy-gated like an issue; name must start with `#`) |
 | POST | `/v1/assets/freeze` | freeze an address for a restricted asset, `$NAME` (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/unfreeze` | unfreeze an address for a restricted asset, `$NAME` — the mirror of freeze (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
 | POST | `/v1/assets/add-tag` | assign a qualifier tag, `#NAME`, to an address (policy-gated like a transfer; qty fixed at 1; only the estimated miner fee is charged) |
@@ -293,6 +294,37 @@ real node the `freezeaddress` RPC enforces restricted-ness itself.
 Holds approve/deny through the normal path, with the same audit,
 webhook, and Telegram treatment as any other intent.
 
+## Qualifier assets — issuance
+
+`POST /v1/assets/issue-qualifier` issues a qualifier asset (`#NAME`):
+the tag a restricted asset's verifier string can require, and the tag
+`add-tag` / `remove-tag` assign to addresses. It is policy-gated exactly
+like an issue — per-op issue cap, rolling 24h issue budget (a qualifier
+issue counts against the budget like any other issuance), issue approval
+threshold, destination allowlist and blocked list, issue quorum threshold,
+and the per-kind `issue_qualifier` rate-limit bucket — except the
+asset-name pattern is applied to the name after the leading `#`. The
+pattern is applied to the name after the `#` (like addtag / removetag), so
+the default pattern (`^[A-Z0-9._]{3,30}$`) matches the remainder and does
+not block a qualifier issue by itself — a qualifier issue under the
+untouched default policy is held for its unknown destination, since the
+default allowlist is empty. The documented opt-in pattern is
+`^#?[A-Z0-9._]{3,30}$`. The extra params (`units` 0–8, `reissuable`,
+`ipfsHash`) are carried on the intent's `execParams` and replayed at
+approval time, so a held intent issues with the params it was submitted
+with. The funding gate covers the 1000 RVN qualifier-issuance fee plus
+the estimated miner fee (500 vB at the node's fee rate): a policy ALLOW
+the wallet cannot fund is refused with `INSUFFICIENT_RVN_BALANCE` on
+submit and in simulate (`op: 'qualifier'`). A name without `#` is a 400
+(use `/v1/assets/issue` for a plain asset); a malformed name or a
+duplicate name fails at the node with a 502. An `ipfsHash` is verified
+through the configured gateway the same way as on any other issuance.
+The issued qualifier is recorded in the qualifier set, so it can be
+assigned with `add-tag` / `remove-tag` — and the mock now enforces that
+the qualifier was actually issued before a tag can be assigned (before
+this slice any well-formed `#NAME` counted as an existing qualifier
+there; on a real node ravend enforces qualifier ownership itself).
+
 ## Qualifier tags — tag checks and assignment
 
 Ravencoin qualifier assets (`#NAME`, issued with
@@ -304,9 +336,9 @@ of that flow: `POST /v1/assets/add-tag` assigns a tag to an address and
 like a freeze (per-op transfer cap, transfer approval threshold,
 destination allowlist, per-kind `add_tag` / `remove_tag` rate-limit
 bucket) with the asset-name pattern applied to the name after the
-leading `#` — the default pattern rejects `#`, so an operator must opt
-in with a pattern like `^#?[A-Z0-9._]{3,30}$` before any assignment can
-ALLOW. A tag assignment has no quantity (`qty` fixed at 1) and costs
+leading `#` — the default pattern matches the remainder, so it does not
+block an assignment by itself (the documented opt-in pattern is
+`^#?[A-Z0-9._]{3,30}$`). A tag assignment has no quantity (`qty` fixed at 1) and costs
 only the estimated miner fee, so the funding gate refuses a policy ALLOW
 the wallet cannot fund with `INSUFFICIENT_RVN_BALANCE`; assigning a tag
 an address already holds, or removing one it does not hold, fails at the

@@ -98,6 +98,7 @@ function opLabel(intent: RvnIntent): string {
   if (intent.kind === 'issue_subasset') return 'SUBASSET';
   if (intent.kind === 'issue_unique') return 'UNIQUE';
   if (intent.kind === 'issue_restricted') return 'RESTRICTED';
+  if (intent.kind === 'issue_qualifier') return 'QUALIFIER';
   if (intent.kind === 'freeze_asset_address') return 'FREEZE';
   if (intent.kind === 'unfreeze_asset_address') return 'UNFREEZE';
   if (intent.kind === 'add_tag') return 'ADDTAG';

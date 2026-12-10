@@ -55,6 +55,10 @@
  *       mints a $-prefixed asset with a verifier string (a second issue
  *       of the same name errors), list_assets shows the verifier,
  *       simulate op:'restricted'
+ *   35. qualifier asset issuance via MCP (v0.56.0): issue_qualifier_asset
+ *       mints a #-prefixed asset (a second issue of the same name
+ *       errors), the qualifier can then be assigned with add_tag,
+ *       simulate op:'qualifier'
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -496,7 +500,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.55.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.56.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -508,7 +512,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.55.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.56.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -691,6 +695,13 @@ async function main(): Promise<void> {
   });
   check('set_policy for the tag-assign agent via MCP 200s',
     gSet.ok && gSet.body.httpStatus === 200, gSet.body);
+  // Qualifiers must be issued before they can be assigned (v0.56.0):
+  // the mock enforces qualifier existence on addtag / removetag now.
+  const gIssue = await toolCall('issue_qualifier_asset', {
+    agentId: gAgent, name: '#KYC', qty: '100', toAddress: gWallet,
+  });
+  check('issue_qualifier_asset via MCP is ALLOW with txid',
+    gIssue.ok && gIssue.body.decision?.kind === 'ALLOW' && !!gIssue.body.txid, gIssue.body);
   const gAdd = await toolCall('add_tag', { agentId: gAgent, qualifier: '#KYC', address: gWallet });
   check('add_tag via MCP is ALLOW with txid',
     gAdd.ok && gAdd.body.decision?.kind === 'ALLOW' && !!gAdd.body.txid, gAdd.body);
@@ -757,6 +768,47 @@ async function main(): Promise<void> {
   check('simulate_intent supports op:restricted',
     rsSim.ok && rsSim.body.simulated === true && rsSim.body.decision?.kind === 'ALLOW' &&
     rsSim.body.funding?.asset === 'RVN' && rsSim.body.funding?.requiredBaseUnits === '10000005000', rsSim.body);
+
+  // 35. qualifier asset issuance via MCP (v0.56.0) — issue_qualifier_asset
+  // mints a #-prefixed asset through the policy engine (a second issue of
+  // the same name errors), the qualifier can then be assigned with add_tag
+  // (an unissued qualifier errors), and simulate supports op:'qualifier'.
+  const qlAgent = 'mcp-smoke-qualifier';
+  const qlWallet = (await toolCall('get_wallet_address', { agentId: qlAgent })).body?.address as string;
+  check('qualifier agent wallet address provisioned', typeof qlWallet === 'string' && qlWallet.length > 0, qlWallet);
+  const qlPolicy = await toolCall('get_policy', { agentId: qlAgent });
+  const qlSet = await toolCall('set_policy', {
+    agentId: qlAgent,
+    policy: { ...qlPolicy.body, agentId: qlAgent, allowedDestinations: [qlWallet], assetNamePattern: '^#?[A-Z0-9._]{3,30}$' },
+  });
+  check('set_policy for the qualifier agent via MCP 200s',
+    qlSet.ok && qlSet.body.httpStatus === 200, qlSet.body);
+  const qlUnissued = await toolCall('add_tag', { agentId: qlAgent, qualifier: '#SMOKEQUAL', address: qlWallet });
+  check('add_tag of an unissued qualifier surfaces an error',
+    !qlUnissued.ok && qlUnissued.body.error, qlUnissued.body);
+  const qlIssue = await toolCall('issue_qualifier_asset', {
+    agentId: qlAgent, name: '#SMOKEQUAL', qty: '100', toAddress: qlWallet, units: 2, ipfsHash: 'QmSmoke',
+  });
+  check('issue_qualifier_asset via MCP is ALLOW with txid',
+    qlIssue.ok && qlIssue.body.decision?.kind === 'ALLOW' && !!qlIssue.body.txid, qlIssue.body);
+  const qlList = await toolCall('list_assets', { pattern: '*SMOKEQUAL' });
+  const qlFound = qlList.body.assets?.find((a: any) => a.name === '#SMOKEQUAL');
+  check('list_assets via MCP shows the qualifier (units, ipfs)',
+    qlList.ok && qlFound?.units === 2 && qlFound?.ipfsHash === 'QmSmoke', qlList.body);
+  const qlAgain = await toolCall('issue_qualifier_asset', {
+    agentId: qlAgent, name: '#SMOKEQUAL', qty: '100', toAddress: qlWallet,
+  });
+  check('second issue_qualifier_asset of the same name surfaces an error',
+    !qlAgain.ok && qlAgain.body.error, qlAgain.body);
+  const qlAdd = await toolCall('add_tag', { agentId: qlAgent, qualifier: '#SMOKEQUAL', address: qlWallet });
+  check('add_tag of the issued qualifier via MCP is ALLOW with txid',
+    qlAdd.ok && qlAdd.body.decision?.kind === 'ALLOW' && !!qlAdd.body.txid, qlAdd.body);
+  const qlSim = await toolCall('simulate_intent', {
+    op: 'qualifier', agentId: qlAgent, assetName: '#SMOKEQUAL2', qty: '100', destination: qlWallet,
+  });
+  check('simulate_intent supports op:qualifier',
+    qlSim.ok && qlSim.body.simulated === true && qlSim.body.decision?.kind === 'ALLOW' &&
+    qlSim.body.funding?.asset === 'RVN' && qlSim.body.funding?.requiredBaseUnits === '100000005000', qlSim.body);
 
   child.kill();
   shuttingDown = true;

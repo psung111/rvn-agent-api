@@ -1,4 +1,95 @@
 # Changelog
+## 2026-12-10 — v0.56.0 (Qualifier asset issuance, item complete)
+
+- Qualifier asset issuance: `POST /v1/assets/issue-qualifier` mints
+  a `#`-prefixed qualifier asset through the policy-gated flow, so a
+  qualifier asset no longer has to come into being outside it (the
+  mock's addtag accepted any well-formed `#NAME` as an existing
+  qualifier from v0.50.0 only because no route existed to create one).
+  New `issueQualifierAsset` on the node seam — the mock enforces the
+  `#` shape (exactly one leading `#`, slash-separated segments of
+  3..30 asset-alphabet chars) and the 1000 RVN qualifier issuance fee
+  plus the estimated miner fee; the real client calls ravend's
+  `issuequalifierasset` with the positional params (wallet RPC, like
+  issue). New `issue_qualifier` intent kind, evaluated exactly like an
+  issue (per-op cap, shared 24h issue budget, approval threshold,
+  allowlist, name pattern applied after the leading `#`, issue quorum
+  threshold, per-kind rate-limit bucket). Extra params
+  (`units`/`reissuable`/`ipfsHash`) are captured on `execParams` and
+  replayed at approval time, exactly like issue/reissue. The issued
+  qualifier is recorded in the mock's qualifier set (chain-global, like
+  restricted-ness on `AssetInfo`), so `GET /v1/assets/:name` and the
+  tag-check reads can see it. The v0.50.0 deferral is closed in the
+  same slice: the mock's `addTag` / `removeTag` now enforce that the
+  qualifier asset was actually issued (an unissued qualifier fails with
+  `unknown qualifier`), so tag assignment has something real to assign
+  — the tag-assign, MCP smoke, and LangChain suites issue their
+  qualifiers first now. `simulate` accepts `op: 'qualifier'`, and the
+  funding gate covers the 1000 RVN fee + 5000 sat miner fee
+  (100,000,005,000 sat total at the default fee rate).
+- No new route or tool beyond the issuance verb itself: new
+  `issue_qualifier_asset` MCP tool and LangChain client method + tool
+  (37 tools now), keeping the "adapters cover every route" invariant,
+  and the OpenAPI spec gained the route plus `op: 'qualifier'` and the
+  new intent kind (the drift test covers them). `initialize` now
+  reports server version 0.56.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and a new "Qualifier assets" section now covers issuance.
+- New checks: `pnpm test:qualifier-issue`
+  (`demo/qualifier-issue-test.ts`, 108 checks — qualifier-name shape
+  units, mock units incl. the exact 100,000,005,000 sat fee debit and
+  the 0-RVN throw leaving no qualifier, stubbed-fetch real-client units
+  proving the `issuequalifierasset` params, and booted-API integrations
+  — ALLOW + qualifier recorded + add-tag of the issued qualifier,
+  add-tag of an unissued qualifier 502s, duplicate 502, bad bodies,
+  hold → approve replays the params, deny, threshold hold, blocked
+  dest, issue cap, budget consumption, per-kind 429, simulate
+  zero-side-effect proofs with the 100000005000 sat funding
+  requirement, and a 0-RVN API proving the funding DENY on submit and
+  in simulate), a new MCP smoke section (8 checks, plus 1 new check in
+  the tag-assign section), `pnpm test:tag-assign` extended (now 125
+  checks), and `pnpm test:langchain` (37 tools, client + tool qualifier
+  shape). `pnpm demo`, `pnpm mcp-smoke`,
+  `pnpm test:approvals`, `pnpm test:telegram-callback`,
+  `pnpm test:simulate`, `pnpm test:reissue`, `pnpm test:subasset`,
+  `pnpm test:unique`, `pnpm test:presets`, `pnpm test:anomaly`,
+  `pnpm test:store`, `pnpm test:archive`, `pnpm test:migrations`,
+  `pnpm test:partition`, `pnpm test:webhooks`,
+  `pnpm test:ratelimit`, `pnpm test:metrics`,
+  `pnpm test:prometheus`, `pnpm test:quorum`, `pnpm test:auth`,
+  `pnpm test:mcp-auth`, `pnpm test:openapi`, `pnpm test:docs`,
+  `pnpm test:hold-aging`, `pnpm test:policy-history`,
+  `pnpm test:funding`, `pnpm test:funding-gate`,
+  `pnpm test:miner-fee`, `pnpm test:wallet`,
+  `pnpm test:guardrail`, `pnpm test:wallets`,
+  `pnpm test:per-address-assets`, `pnpm test:agent-wallets`,
+  `pnpm test:hold-expiry`, `pnpm test:registry`,
+  `pnpm test:freeze`, `pnpm test:unfreeze`,
+  `pnpm test:tag-check`, `pnpm test:tag-assign`,
+  `pnpm test:cli`, `pnpm test:langchain` still green.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:qualifier-issue`
+  script. No local Postgres on this VM, so the Postgres live legs were
+  skipped (as in recent sessions); the slice needs no migration. The
+  real-node `issuequalifierasset` path is implemented against the
+  documented RPC shape and is NOT verified against a live ravend (no
+  live node here) — the mock leg and the stubbed-fetch units are what
+  the suite exercises. One harness note: the sweep loop's final-line
+  grep missed sixteen suites' verdict lines (they print "all checks
+  passed", not "all green") — all sixteen were re-run individually and
+  confirmed green with exit 0.
+- One doc correction found while testing: the qualifier-tags README and
+  the tag-assign test claimed the default pattern rejects `#`, but
+  `nameMatchesPattern` strips the leading `#` before testing (like `$`
+  for restricted assets), so the default pattern matches the remainder
+  and never blocked an assignment — the claim was never tested. The
+  README and the test comments now state the accurate semantics.
+- The qualifier-assets item is complete; the next top item is
+  restricted-transfer tag enforcement.
+
 ## 2026-12-09 — v0.55.0 (Restricted-asset issuance, item complete)
 
 - Restricted-asset issuance: `POST /v1/assets/issue-restricted` mints

@@ -7,14 +7,15 @@
  * Boots the real API as a child process (MOCK_RVN=true) and asserts:
  *   - assigning a `#QUALIFIER` tag to an address ALLOWs and the
  *     tag-check reads then report it (a second addtag of the same tag
- *     -> 502, "already has tag")
+ *     -> 502, "already has tag"); the qualifier must have been issued
+ *     first (v0.56.0 — an unissued qualifier -> 502, "unknown qualifier")
  *   - removing the tag ALLOWs and the tag-check reads then report it
  *     gone (a second removetag -> 502, "does not have tag")
  *   - a tag assignment is evaluated like a transfer (and like a
  *     freeze): transfer approval threshold, destination allowlist,
  *     blocked destinations, and the asset-name pattern applied after
- *     the leading `#` (the default pattern denies every addtag /
- *     removetag until the operator opts in)
+ *     the leading `#` (the default pattern matches the remainder, so
+ *     it does not block an assignment by itself)
  *   - a tag assignment has no quantity (qty fixed at 1) and costs only
  *     the estimated miner fee: a 0-RVN wallet is refused with
  *     INSUFFICIENT_RVN_BALANCE (403) on submit and in simulate
@@ -107,6 +108,20 @@ function makeClient(base: string) {
 async function main() {
   // ================= units: mock node seam =================
   const mock = new MockRvnNode();
+  // Qualifiers must be issued before they can be assigned (v0.56.0):
+  // the mock enforces qualifier existence on addtag / removetag now.
+  await mock.issueQualifierAsset({ name: QUAL, qty: '100', toAddress: 'addr1' });
+  await mock.issueQualifierAsset({ name: '#ACCREDITED', qty: '100', toAddress: 'addr1' });
+  check('mock: qualifier issued before assignment', (await mock.getAssetData(QUAL))?.name === QUAL);
+  let unknownErr = '';
+  try {
+    await mock.addTag({ qualifier: '#NEVERISSUED', address: 'addr1' });
+  } catch (err) {
+    unknownErr = err instanceof Error ? err.message : String(err);
+  }
+  check('mock: addTag of an unissued qualifier throws unknown qualifier', /unknown qualifier/.test(unknownErr), unknownErr);
+  check('mock: failed addTag assigns nothing',
+    (await mock.checkTag('#NEVERISSUED', 'addr1')) === false);
   check('mock: fresh address holds no tags',
     (await mock.checkTag(QUAL, 'addr1')) === false);
   const addTx = await mock.addTag({ qualifier: QUAL, address: 'addr1' });
@@ -237,13 +252,26 @@ async function main() {
     const walletF = (await c1.post('/v1/wallets', {})).json.address as string;
     check('provisioned six wallets', [walletA, walletB, walletC, walletD, walletE, walletF].every((w) => typeof w === 'string') && new Set([walletA, walletB, walletC, walletD, walletE, walletF]).size === 6);
 
-    // The default pattern rejects `#`, so the tag agent opts in with a
-    // pattern that permits one leading `#`.
+    // The tag agent opts in with a pattern that permits one leading
+    // `#` (the default pattern matches the remainder, so it would not
+    // block an assignment by itself — the opt-in pattern documents
+    // the intent explicitly).
     const base = await c1.get(`/v1/policies/${AGENT}`);
     const policyRes = await c1.put(`/v1/policies/${AGENT}`, {
       ...base, agentId: AGENT, allowedDestinations: [walletA], assetNamePattern: PATTERN,
     });
     check('policy set for tag-assign-agent (# pattern, walletA allowlisted)', policyRes.status === 200, policyRes.json);
+
+    // Qualifiers must be issued before they can be assigned (v0.56.0):
+    // the mock enforces qualifier existence on addtag / removetag now,
+    // so the qualifiers this suite assigns are issued first (chain-global,
+    // so one issuance covers every agent below, including the RL agent).
+    for (const qual of ['#KYC', '#ALIAS', '#OTHER']) {
+      const issued = await c1.post('/v1/assets/issue-qualifier', {
+        agentId: AGENT, name: qual, qty: '100', toAddress: walletA,
+      });
+      check(`qualifier ${qual} issued before assignment`, issued.status === 200 && issued.json.decision?.kind === 'ALLOW', issued.json);
+    }
 
     const lastSeq = async (): Promise<number> => {
       const tail = await c1.get('/v1/audit?limit=1');
@@ -273,6 +301,13 @@ async function main() {
     });
     check('add-tag of a tag already held -> 502', a2.status === 502, a2.json);
     check('502 error names already-has-tag', /already has tag/i.test(a2.json.error ?? ''), a2.json);
+
+    // --- 2b. add-tag of a qualifier that was never issued -> 502 ---
+    const a2b = await c1.post('/v1/assets/add-tag', {
+      agentId: AGENT, qualifier: '#NEVERISSUED', address: walletA,
+    });
+    check('add-tag of an unissued qualifier -> 502', a2b.status === 502, a2b.json);
+    check('502 error names unknown qualifier', /unknown qualifier/i.test(a2b.json.error ?? ''), a2b.json);
 
     // --- 3. remove-tag ALLOWs and the tag-check reads prove it ---
     const r1 = await c1.post('/v1/assets/remove-tag', {

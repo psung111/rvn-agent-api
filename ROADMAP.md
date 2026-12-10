@@ -1793,14 +1793,59 @@ and logs the result in CHANGELOG.md.
     rule); the tag section carries the same loose wording and is left
     for a later slice. The restricted-assets item is complete; the
     next top item is qualifier asset issuance.
-- [ ] **Qualifier asset issuance** — the mock does not enforce that the
-  qualifier asset itself was issued (v0.50.0) because no route exists
-  to create one, so any well-formed `#NAME` counts as an existing
-  qualifier there and tag assignment has nothing real to assign. Add
-  `POST /v1/assets/issue-qualifier` as a policy-gated intent, evaluated
-  like an issue, so a qualifier asset comes into being through the same
-  hold/approve/audit/webhook treatment as every other issuance, and the
-  mock can then enforce qualifier existence on `addtag` / `removetag`.
+- [x] 2026-12-10 — v0.56.0 qualifier asset issuance (item complete):
+  `POST /v1/assets/issue-qualifier` mints a `#`-prefixed qualifier asset
+  through the policy-gated flow, so a qualifier asset no longer has to
+  come into being outside it (the mock's addtag accepted any well-formed
+  `#NAME` as an existing qualifier from v0.50.0 only because no route
+  existed to create one). New `issueQualifierAsset` on the node seam —
+  the mock enforces the `#` shape (exactly one leading `#`,
+  slash-separated segments of 3..30 asset-alphabet chars) and the 1000
+  RVN qualifier issuance fee plus the estimated miner fee; the real
+  client calls ravend's `issuequalifierasset` with the positional params
+  (wallet RPC, like issue). New `issue_qualifier` intent kind, evaluated
+  exactly like an issue (per-op cap, shared 24h issue budget, approval
+  threshold, allowlist, name pattern applied after the leading `#`,
+  issue quorum threshold, per-kind rate-limit bucket). Extra params
+  (`units`/`reissuable`/`ipfsHash`) are captured on `execParams` and
+  replayed at approval time, exactly like issue/reissue. The issued
+  qualifier is recorded in the mock's qualifier set (chain-global, like
+  restricted-ness on `AssetInfo`), so `GET /v1/assets/:name` and the
+  tag-check reads can see it. The v0.50.0 deferral is closed in the same
+  slice: the mock's `addTag` / `removeTag` now enforce that the
+  qualifier asset was actually issued (an unissued qualifier fails with
+  `unknown qualifier`), so tag assignment has something real to assign —
+  the tag-assign, MCP smoke, and LangChain suites issue their
+  qualifiers first now. `simulate` accepts `op: 'qualifier'`, and the
+  funding gate covers the 1000 RVN fee + 5000 sat miner fee
+  (100,000,005,000 sat total at the default fee rate). Verified with new
+  `pnpm test:qualifier-issue` (108 checks — qualifier-name shape units,
+  mock units incl. the exact 100,000,005,000 sat fee debit and the 0-RVN
+  throw leaving no qualifier, stubbed-fetch real-client units proving
+  the `issuequalifierasset` params, and booted-API integrations — ALLOW +
+  qualifier recorded + add-tag of the issued qualifier, add-tag of an
+  unissued qualifier 502s, duplicate 502, bad bodies, hold → approve
+  replays the params, deny, threshold hold, blocked dest, issue cap,
+  budget consumption, per-kind 429, simulate zero-side-effect proofs
+  with the 100000005000 sat funding requirement, and a 0-RVN API proving
+  the funding DENY on submit and in simulate), a new MCP smoke section
+  (8 checks, plus 1 new check in the tag-assign section), `pnpm
+  test:tag-assign` extended (now 125 checks), and `pnpm test:langchain`
+  (37 tools, client + tool qualifier shape); demo, mcp-smoke,
+  approvals, telegram-callback, simulate, reissue, subasset, unique,
+  presets, anomaly, store, archive, migrations, partition, webhooks,
+  ratelimit, metrics, prometheus, quorum, auth, mcp-auth, openapi, docs,
+  hold-aging, policy-history, funding, funding-gate, miner-fee, wallet,
+  guardrail, wallets, per-address-assets, agent-wallets, hold-expiry,
+  registry, freeze, unfreeze, tag-check, tag-assign, cli, langchain
+  suites still green. One doc correction found while testing: the
+  qualifier-tags README and the tag-assign test claimed the default
+  pattern rejects `#`, but `nameMatchesPattern` strips the leading `#`
+  before testing (like `$` for restricted assets), so the default
+  pattern matches the remainder and never blocked an assignment — the
+  claim was never tested. The README and the test comments now state the
+  accurate semantics. The qualifier-assets item is complete; the next
+  top item is restricted-transfer tag enforcement.
 - [ ] **Restricted-transfer tag enforcement** — the qualifier tag checks
   exist as reads (v0.49.0) but nothing enforces them: a transfer of a
   `$` restricted asset to an address that does not hold the required

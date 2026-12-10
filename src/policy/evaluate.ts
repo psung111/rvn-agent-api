@@ -6,21 +6,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const norm = (s: string) => s.trim().toLowerCase();
 
 /**
- * Issue, reissue, sub-asset, unique-asset, and restricted-asset issuance
- * all create new supply, so they share the same policy dimensions: per-op
- * issue cap, rolling 24h issue budget, and the issue approval threshold
- * (with the ISSUE_* reason codes). A unique asset always counts 1 against
- * the budget. A freeze creates no supply and moves no funds, so it is
- * evaluated like a transfer instead (transfer cap, transfer approval
- * threshold, transfer quorum threshold) — its qty is fixed at 1. An
- * unfreeze is the same: no supply, no funds moved, qty fixed at 1,
- * evaluated like a transfer. Assigning or removing a qualifier tag
- * (add_tag / remove_tag, v0.50.0) is the same again: no supply, no funds
- * moved, qty fixed at 1, evaluated like a transfer — the destination is
- * the address being tagged.
+ * Issue, reissue, sub-asset, unique-asset, restricted-asset, and
+ * qualifier-asset issuance all create new supply, so they share the same
+ * policy dimensions: per-op issue cap, rolling 24h issue budget, and the
+ * issue approval threshold (with the ISSUE_* reason codes). A unique asset
+ * always counts 1 against the budget. A freeze creates no supply and moves
+ * no funds, so it is evaluated like a transfer instead (transfer cap,
+ * transfer approval threshold, transfer quorum threshold) — its qty is
+ * fixed at 1. An unfreeze is the same: no supply, no funds moved, qty
+ * fixed at 1, evaluated like a transfer. Assigning or removing a qualifier
+ * tag (add_tag / remove_tag, v0.50.0) is the same again: no supply, no
+ * funds moved, qty fixed at 1, evaluated like a transfer — the destination
+ * is the address being tagged.
  */
 export function createsSupply(kind: RvnIntent['kind']): boolean {
-  return kind === 'issue_asset' || kind === 'reissue_asset' || kind === 'issue_subasset' || kind === 'issue_unique' || kind === 'issue_restricted';
+  return kind === 'issue_asset' || kind === 'reissue_asset' || kind === 'issue_subasset' || kind === 'issue_unique' || kind === 'issue_restricted' || kind === 'issue_qualifier';
 }
 
 /**
@@ -50,6 +50,9 @@ export function createsSupply(kind: RvnIntent['kind']): boolean {
  * match the pattern. The `#` itself is never part of the pattern — the
  * default pattern rejects it, so an operator must opt in with a pattern
  * like `^#?[A-Z0-9._]{3,30}$` before any addtag or removetag can ALLOW.
+ * A qualifier-asset issuance (`issue_qualifier`, v0.56.0) is checked
+ * exactly the same way again — the same `#` rule, since the asset being
+ * issued is a qualifier by definition.
  */
 export function nameMatchesPattern(
   kind: RvnIntent['kind'],
@@ -62,7 +65,7 @@ export function nameMatchesPattern(
     const segments = name.slice(1).split('/');
     return segments.length >= 1 && segments.every((s) => re.test(s));
   }
-  if (kind === 'add_tag' || kind === 'remove_tag') {
+  if (kind === 'add_tag' || kind === 'remove_tag' || kind === 'issue_qualifier') {
     if (!name.startsWith('#') || name.startsWith('##')) return false;
     const segments = name.slice(1).split('/');
     return segments.length >= 1 && segments.every((s) => re.test(s));

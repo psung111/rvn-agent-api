@@ -561,6 +561,20 @@ async function main() {
         fromAddress,
       });
     }
+    if (intent.kind === 'issue_qualifier') {
+      // A qualifier asset is `#`-prefixed; units / reissuable /
+      // ipfsHash are captured on execParams at submit time, so a held
+      // intent replays them at approval time.
+      return walletNode.issueQualifierAsset({
+        name: intent.assetName,
+        qty: intent.qtyBaseUnits,
+        toAddress: intent.destination,
+        units: p.units,
+        reissuable: p.reissuable,
+        ipfsHash: p.ipfsHash,
+        fromAddress,
+      });
+    }
     if (intent.kind === 'freeze_asset_address') {
       // A freeze has no quantity: the destination IS the address being
       // frozen for the restricted asset.
@@ -1443,6 +1457,59 @@ async function main() {
   });
 
   /**
+   * Issue a qualifier asset (Ravencoin `#NAME`), policy-gated exactly
+   * like an issue (per-op cap, 24h issue budget, approval threshold,
+   * destination allowlist) — except the name is `#`-prefixed (the root
+   * may itself be a sub-qualifier, e.g. `#PARENT/CHILD`) and the
+   * asset-name pattern is applied to the name after the leading `#`, so
+   * the default pattern matches the remainder and does not block a
+   * qualifier issue by itself (the documented opt-in pattern is
+   * `^#?[A-Z0-9._]{3,30}$`). The issued qualifier is recorded in the
+   * mock's qualifier set, so `addTag` / `removeTag` can enforce that
+   * the qualifier was actually issued. The funding gate covers the 1000
+   * RVN qualifier issuance fee plus the estimated miner fee. A name
+   * without `#` is a 400 (use `/v1/assets/issue` for a plain asset); a
+   * malformed name or a duplicate name fails at the node with a 502,
+   * like reissue's unknown asset.
+   */
+  app.post('/v1/assets/issue-qualifier', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const { name, qty, toAddress } = b;
+    if (
+      typeof name !== 'string' || !name ||
+      typeof qty !== 'string' || !qty ||
+      typeof toAddress !== 'string' || !toAddress
+    ) {
+      return reply.code(400).send({ error: 'name, qty and toAddress are required' });
+    }
+    if (!name.startsWith('#')) {
+      return reply.code(400).send({
+        error: "qualifier asset names start with '#' (e.g. #KYC); use /v1/assets/issue for a plain asset",
+      });
+    }
+    const expected = expectedSha256FromBody(b);
+    if (expected.error) return reply.code(400).send({ error: expected.error });
+    const resolved = await resolveAgentId(req, b.agentId);
+    if ('status' in resolved) return reply.code(resolved.status).send({ error: resolved.error });
+    const intent: RvnIntent = {
+      id: randomUUID(),
+      agentId: resolved.agentId,
+      kind: 'issue_qualifier',
+      assetName: name.toUpperCase(),
+      qtyBaseUnits: qty,
+      destination: toAddress,
+      requestedAtMs: Date.now(),
+      execParams: {
+        units: b.units !== undefined ? Number(b.units) : 0,
+        reissuable: !((b.reissuable as unknown) === false || b.reissuable === 'false'),
+        ipfsHash: typeof b.ipfsHash === 'string' ? b.ipfsHash : undefined,
+        expectedSha256: expected.value,
+      },
+    };
+    return submit(intent, (walletNode, fromAddress) => executeIntent(walletNode, intent, fromAddress), reply);
+  });
+
+  /**
    * Freeze an address for a restricted asset (v0.47.0): after this the
    * address can no longer send or receive that asset until it is
    * unfrozen. Policy-gated exactly
@@ -1838,7 +1905,7 @@ async function main() {
    * leaves the ALLOW untouched (`verified: null`). With no gateway
    * configured the check never runs and no `metadata` object appears.
    *
-   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'freeze'|'unfreeze'|'addtag'|'removetag', agentId?,
+   * Body: { op: 'issue'|'transfer'|'reissue'|'subasset'|'unique'|'restricted'|'qualifier'|'freeze'|'unfreeze'|'addtag'|'removetag', agentId?,
    *         assetName|name, qty, destination|toAddress }. Quantities are
    * base-unit decimal strings, like the rest of the API. Reissue,
    * sub-asset, and unique-asset issuance are simulated like an issue (same
@@ -1853,8 +1920,8 @@ async function main() {
   app.post('/v1/intents/simulate', async (req, reply) => {
     const b = (req.body ?? {}) as Record<string, string>;
     const op = b.op;
-    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'restricted' && op !== 'freeze' && op !== 'unfreeze' && op !== 'addtag' && op !== 'removetag') {
-      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'restricted', 'freeze', 'unfreeze', 'addtag' or 'removetag'" });
+    if (op !== 'issue' && op !== 'transfer' && op !== 'reissue' && op !== 'subasset' && op !== 'unique' && op !== 'restricted' && op !== 'qualifier' && op !== 'freeze' && op !== 'unfreeze' && op !== 'addtag' && op !== 'removetag') {
+      return reply.code(400).send({ error: "op must be 'issue', 'transfer', 'reissue', 'subasset', 'unique', 'restricted', 'qualifier', 'freeze', 'unfreeze', 'addtag' or 'removetag'" });
     }
     const assetName = String(b.assetName ?? b.name ?? '').toUpperCase();
     const destination = String(b.destination ?? b.toAddress ?? '');
@@ -1903,6 +1970,7 @@ async function main() {
         : op === 'subasset' ? 'issue_subasset'
         : op === 'unique' ? 'issue_unique'
         : op === 'restricted' ? 'issue_restricted'
+        : op === 'qualifier' ? 'issue_qualifier'
         : op === 'freeze' ? 'freeze_asset_address'
         : op === 'unfreeze' ? 'unfreeze_asset_address'
         : op === 'addtag' ? 'add_tag'

@@ -177,6 +177,7 @@ export function stubNodeFromAssets(assets: AssetInfo[], blocks = 3_100_000): Rvn
     issueSubAsset: async () => fail('issueSubAsset'),
     issueUniqueAsset: async () => fail('issueUniqueAsset'),
     issueRestrictedAsset: async () => fail('issueRestrictedAsset'),
+    issueQualifierAsset: async () => fail('issueQualifierAsset'),
     freezeAddress: async () => fail('freezeAddress'),
     unfreezeAddress: async () => fail('unfreezeAddress'),
     listTagsForAddress: async () => fail('listTagsForAddress'),

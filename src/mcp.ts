@@ -8,6 +8,7 @@
  *   - issue_subasset   -> POST /v1/assets/issue-subasset
  *   - issue_unique     -> POST /v1/assets/issue-unique
  *   - issue_restricted_asset -> POST /v1/assets/issue-restricted
+ *   - issue_qualifier_asset -> POST /v1/assets/issue-qualifier
  *   - freeze_asset_address -> POST /v1/assets/freeze
  *   - unfreeze_asset_address -> POST /v1/assets/unfreeze
  *   - add_tag              -> POST /v1/assets/add-tag
@@ -188,6 +189,35 @@ const TOOLS: ToolDef[] = [
         reissuable: { type: 'boolean', description: 'Whether the asset can be reissued (default true)' },
         ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset' },
         verifierString: { type: 'string', description: 'Optional verifier string, e.g. "#KYC & #ACCREDITED" (empty means no tag restriction)' },
+        expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
+      },
+      required: ['name', 'qty', 'toAddress'],
+    },
+  },
+  {
+    name: 'issue_qualifier_asset',
+    description:
+      'Issue a qualifier Ravencoin asset (#NAME) through the policy engine ' +
+      '(POST /v1/assets/issue-qualifier). The name is #-prefixed (e.g. #KYC, or #PARENT/CHILD ' +
+      'for a sub-qualifier); policy treats it like an issue — same per-op cap, 24h issue ' +
+      'budget, approval threshold, and destination allowlist — with the asset-name pattern applied ' +
+      'to the name after the #. Once issued, the qualifier can be assigned to addresses with ' +
+      'add_tag, so restricted assets can require it. Funding gate: a policy ' +
+      'ALLOW the wallet cannot fund (too little RVN for the 1000 RVN fee) is refused with a 403 DENY ' +
+      '(INSUFFICIENT_RVN_BALANCE) instead of executing. IPFS metadata gate: when a gateway is ' +
+      'configured, a policy ALLOW whose ipfsHash does not resolve through it (or whose fetched ' +
+      'content misses expectedSha256) is refused with a 403 DENY (IPFS_METADATA_UNRESOLVABLE / ' +
+      'IPFS_METADATA_MISMATCH) instead of minting against a dead hash.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Qualifier asset name, e.g. #KYC (must start with #)' },
+        qty: { type: 'string', description: 'Quantity in base units (decimal string)' },
+        toAddress: { type: 'string', description: 'Destination address' },
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        units: { type: 'number', description: 'Decimal places (default 0)' },
+        reissuable: { type: 'boolean', description: 'Whether the asset can be reissued (default true)' },
+        ipfsHash: { type: 'string', description: 'Optional IPFS/Txid hash attached to the asset' },
         expectedSha256: { type: 'string', description: 'Optional expected SHA-256 hex (64 chars) of the content ipfsHash should resolve to' },
       },
       required: ['name', 'qty', 'toAddress'],
@@ -795,6 +825,24 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
     }
+    case 'issue_qualifier_asset': {
+      const { status, body } = await api('/v1/assets/issue-qualifier', {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: args.agentId ?? 'agent-1',
+          name: args.name,
+          qty: args.qty,
+          toAddress: args.toAddress,
+          units: args.units,
+          reissuable: args.reissuable,
+          ipfsHash: args.ipfsHash,
+          expectedSha256: args.expectedSha256,
+        }),
+      });
+      const b = body as { decision?: { kind?: string } };
+      const denied = status === 403 || b.decision?.kind === 'DENY' || status >= 400;
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, denied);
+    }
     case 'freeze_asset_address': {
       const { status, body } = await api('/v1/assets/freeze', {
         method: 'POST',
@@ -1108,7 +1156,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.55.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.56.0' },
       });
     }
     case 'notifications/initialized':

@@ -274,6 +274,39 @@ class RvnApiClient:
             body["expectedSha256"] = expected_sha256
         return self._call("POST", "/v1/assets/issue-restricted", body)
 
+    def issue_qualifier_asset(
+        self,
+        name: str,
+        qty: str,
+        to_address: str,
+        units: Optional[int] = None,
+        reissuable: Optional[bool] = None,
+        ipfs_hash: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+        agent_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Issue a qualifier asset (``#NAME``), so it can then be assigned
+        to addresses with ``add_tag`` — an address holding the tag is
+        allowed to receive restricted assets that require it.
+        Policy-gated like an issue. A policy ALLOW the wallet cannot
+        fund (too little RVN for the 1000 RVN fee) comes back as DENY
+        with INSUFFICIENT_RVN_BALANCE instead of executing."""
+        body: dict[str, Any] = {
+            "name": name,
+            "qty": qty,
+            "toAddress": to_address,
+            "agentId": agent_id or self.agent_id,
+        }
+        if units is not None:
+            body["units"] = units
+        if reissuable is not None:
+            body["reissuable"] = reissuable
+        if ipfs_hash is not None:
+            body["ipfsHash"] = ipfs_hash
+        if expected_sha256 is not None:
+            body["expectedSha256"] = expected_sha256
+        return self._call("POST", "/v1/assets/issue-qualifier", body)
+
     def freeze_asset_address(
         self,
         name: str,
@@ -420,7 +453,7 @@ class RvnApiClient:
         """Dry-run an intent: returns the decision with zero side effects.
 
         ``op`` is one of ``issue`` | ``transfer`` | ``reissue`` |
-        ``subasset`` | ``unique`` | ``restricted`` | ``freeze`` | ``unfreeze`` | ``addtag`` |
+        ``subasset`` | ``unique`` | ``restricted`` | ``qualifier`` | ``freeze`` | ``unfreeze`` | ``addtag`` |
         ``removetag``. The returned decision id is namespaced
         ``sim-`` and can never be approved or denied. Balance-aware: a
         policy ALLOW the wallet cannot fund (asset balance too low for a
@@ -429,7 +462,7 @@ class RvnApiClient:
         INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE,
         with a ``funding`` object carrying the requirement and the balance
         seen. IPFS metadata: when a gateway is configured and the intent
-        carries an ipfs hash (``ipfs_hash`` for issue / subasset / unique / restricted,
+        carries an ipfs hash (``ipfs_hash`` for issue / subasset / unique / restricted / qualifier,
         ``new_ipfs_hash`` for reissue), the hash is verified to resolve
         through the gateway — and, when ``expected_sha256`` is given, the
         fetched content is hashed and compared. A dead hash or a digest

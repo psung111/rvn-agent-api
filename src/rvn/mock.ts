@@ -66,6 +66,19 @@ function mockChainFromEnv(): string {
 }
 
 /**
+ * A qualifier asset name (v0.56.0): exactly one leading `#` plus
+ * slash-separated segments of 3..30 `[A-Z0-9._]` chars — the on-chain
+ * qualifier-name rule, the same shape the verifier grammar references
+ * and `issueQualifierAsset` enforces. Sub-qualifiers (`#PARENT/CHILD`)
+ * are slash-separated the same way.
+ */
+export function isValidQualifierName(value: string): boolean {
+  if (!value.startsWith('#') || value.startsWith('##')) return false;
+  const segments = value.slice(1).split('/');
+  return segments.length >= 1 && segments.every((s) => /^[A-Z0-9._]{3,30}$/.test(s));
+}
+
+/**
  * A verifier string is a boolean expression over `#QUALIFIER` tags
  * (ravend's `issuerestrictedasset` verifier_string, e.g.
  * `#KYC & #ACCREDITED`, `!(#A | #B)`). An empty string means no tag
@@ -170,6 +183,14 @@ interface MockRegistry {
   wallets: Map<string, MockWalletState>;
   assets: Map<string, AssetInfo>;
   restrictedAssets: Set<string>;
+  /**
+   * Qualifier assets (v0.56.0): the `#`-prefixed names issued through
+   * `issueQualifierAsset`. Chain-global like the restricted set — a
+   * qualifier exists on-chain once issued, visible from every wallet —
+   * so `addTag` / `removeTag` can enforce that the qualifier was
+   * actually issued instead of accepting any well-formed `#NAME`.
+   */
+  qualifiers: Set<string>;
   frozenAddresses: Map<string, Set<string>>;
   /**
    * Qualifier tag assignments (v0.49.0): address -> the `#QUALIFIER`
@@ -194,6 +215,7 @@ function newRegistry(): MockRegistry {
     wallets: new Map(),
     assets: new Map(),
     restrictedAssets: new Set(),
+    qualifiers: new Set(),
     frozenAddresses: new Map(),
     addressTags: new Map(),
     blocks: 3_100_000,
@@ -279,7 +301,7 @@ export class MockRvnNode implements RvnNode {
   }
 
   /** Estimated miner fee for an op at this mock's fee rate; 0 when the rate is unestimable — the check degrades to fee-only, so execution must too. */
-  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag'): bigint {
+  private minerFeeFor(kind: 'issue_asset' | 'reissue_asset' | 'issue_subasset' | 'issue_unique' | 'issue_restricted' | 'issue_qualifier' | 'transfer_asset' | 'freeze_asset_address' | 'unfreeze_asset_address' | 'add_tag' | 'remove_tag'): bigint {
     if (this.registry.feeRate === null) return 0n;
     return BigInt(estimateMinerFeeBaseUnits(kind, this.registry.feeRate.toString()));
   }
@@ -597,10 +619,11 @@ export class MockRvnNode implements RvnNode {
    * when one is given (else the operator address) — checked before
    * any state moves, so a failed addtag charges nothing. Tag state is
    * chain-global: every wallet view sees the same assignments. The
-   * mock does not enforce that the qualifier asset itself was issued
-   * (no `issuequalifierasset` route exists yet to create one), so any
-   * well-formed `#NAME` counts as an existing qualifier here; on a
-   * real node ravend enforces ownership of the qualifier itself.
+   * qualifier asset itself must have been issued (v0.56.0): the mock
+   * enforces it against the qualifier set recorded by
+   * `issueQualifierAsset`, where v0.50.0 had to accept any well-formed
+   * `#NAME` for lack of a route to create one; on a real node ravend
+   * enforces ownership of the qualifier itself.
    */
   async addTag(opts: {
     qualifier: string;
@@ -615,6 +638,9 @@ export class MockRvnNode implements RvnNode {
     const tags = this.registry.addressTags.get(opts.address);
     if (tags?.has(name)) {
       throw new Error(`address ${opts.address} already has tag ${name}`);
+    }
+    if (!this.registry.qualifiers.has(name)) {
+      throw new Error(`unknown qualifier ${name} (issue it first with issuequalifierasset)`);
     }
     const fee = this.checkMinerFee('add_tag', 'addtag', opts.fromAddress);
     this.state.addresses.add(opts.address);
@@ -634,7 +660,10 @@ export class MockRvnNode implements RvnNode {
    * `addTag` — the mock half of ravend's `removetag`. The address must
    * currently hold the tag, like ravend; the miner fee is debited the
    * same way, checked before any state moves, so a failed removetag
-   * charges nothing and leaves the tag in place.
+   * charges nothing and leaves the tag in place. The qualifier must
+   * have been issued too (v0.56.0) — reachable only for tags seeded
+   * directly, since an unissued qualifier can never be assigned, but
+   * the check keeps the seam honest.
    */
   async removeTag(opts: {
     qualifier: string;
@@ -649,6 +678,9 @@ export class MockRvnNode implements RvnNode {
     const tags = this.registry.addressTags.get(opts.address);
     if (!tags?.has(name)) {
       throw new Error(`address ${opts.address} does not have tag ${name}`);
+    }
+    if (!this.registry.qualifiers.has(name)) {
+      throw new Error(`unknown qualifier ${name} (issue it first with issuequalifierasset)`);
     }
     const fee = this.checkMinerFee('remove_tag', 'removetag', opts.fromAddress);
     this.state.addresses.add(opts.address);
@@ -861,6 +893,49 @@ export class MockRvnNode implements RvnNode {
       ...(verifier !== '' ? { verifierString: verifier } : {}),
     });
     this.registry.restrictedAssets.add(name);
+    this.creditAsset(name, opts.toAddress, qty);
+    this.registry.blocks += 1;
+    return `mock-txid-${randomUUID()}`;
+  }
+
+  /**
+   * Issue a qualifier asset (v0.56.0): the mock half of ravend's
+   * `issuequalifierasset` — a `#`-prefixed name, recorded in the
+   * qualifier set so `addTag` / `removeTag` can enforce that the
+   * qualifier was actually issued (v0.50.0 deferred this for lack of a
+   * route). The name is exactly one leading `#` plus slash-separated
+   * segments of 3..30 asset-alphabet chars, like the restricted shape
+   * with `$` swapped for `#`. The 1000 RVN issuance fee plus the
+   * estimated miner fee is paid only once the issue actually happens —
+   * a validation failure above throws before any fee is charged,
+   * exactly as a failed ravend RPC broadcasts no transaction.
+   */
+  async issueQualifierAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    const name = opts.name.toUpperCase();
+    if (!isValidQualifierName(name)) {
+      throw new Error(`invalid qualifier asset name ${name}`);
+    }
+    if (this.registry.assets.has(name)) throw new Error(`asset ${name} already exists`);
+    const qty = BigInt(opts.qty);
+    if (qty <= 0n) throw new Error('qty must be positive');
+    this.payIssuanceFee('issue_qualifier', 'qualifier-asset issue', opts.fromAddress);
+    this.state.addresses.add(opts.toAddress);
+    this.registry.assets.set(name, {
+      name,
+      amount: opts.qty,
+      units: opts.units ?? 0,
+      reissuable: opts.reissuable ?? true,
+      ipfsHash: opts.ipfsHash,
+    });
+    this.registry.qualifiers.add(name);
     this.creditAsset(name, opts.toAddress, qty);
     this.registry.blocks += 1;
     return `mock-txid-${randomUUID()}`;

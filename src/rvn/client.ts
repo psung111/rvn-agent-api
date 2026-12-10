@@ -242,6 +242,38 @@ export class RvnRpcClient implements RvnNode {
     return this.call<string>('issuerestrictedasset', params);
   }
 
+  async issueQualifierAsset(opts: {
+    name: string;
+    qty: string;
+    toAddress: string;
+    units?: number;
+    reissuable?: boolean;
+    ipfsHash?: string;
+    fromAddress?: string;
+  }): Promise<string> {
+    // issuequalifierasset "asset_name" ["to_address"] "change_address"
+    // units reissuable [ipfs_hash] — a wallet RPC, like issue (no
+    // base:true). ravend's RPC takes no qty: the qualifier is issued
+    // with its fixed on-chain amount, so the qty the route carries (the
+    // policy/budget quantity, like issueRestrictedAsset) is ignored
+    // here. fromAddress is ignored here like on issue (see above):
+    // ravend pays the 1000 RVN fee from the wallet pool, so on a real
+    // node the funding check — which requires the same RVN — is the
+    // enforcement point. NOTE: implemented against the documented RPC
+    // shape and not verified against a live ravend on this VM (no live
+    // node here) — the mock leg and the stubbed-fetch units in
+    // `pnpm test:qualifier-issue` are what the suite exercises.
+    const params: unknown[] = [
+      opts.name,
+      [opts.toAddress],
+      '',
+      opts.units ?? 0,
+      opts.reissuable ?? true,
+      opts.ipfsHash ?? '',
+    ];
+    return this.call<string>('issuequalifierasset', params);
+  }
+
   async freezeAddress(opts: {
     name: string;
     address: string;
