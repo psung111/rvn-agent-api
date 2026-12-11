@@ -505,9 +505,31 @@ def main():
               and qual_sim.get("funding", {}).get("requiredBaseUnits") == "100000005000",
               qual_sim)
 
+        # Restricted-transfer tag enforcement (v0.57.0): $LCRST requires
+        # #KYC; DEST does not hold it (removed above), own_address gets
+        # it back — the untagged transfer DENYs with a tagCheck object
+        # through client, tool, and simulate; the tagged one executes.
+        retagged = client.add_tag("#KYC", own_address)
+        check("client add_tag #KYC back to own address ALLOWs",
+              retagged["decision"]["kind"] == "ALLOW", retagged)
+        rt_miss = client.transfer_asset("$LCRST", "10", DEST)
+        check("client restricted transfer to untagged DENYs with tagCheck",
+              rt_miss["decision"]["kind"] == "DENY"
+              and "DESTINATION_MISSING_QUALIFIER_TAG" in rt_miss["decision"]["reasonCodes"]
+              and rt_miss.get("tagCheck", {}).get("satisfied") is False, rt_miss)
+        tool_rt = json.loads(by_name["transfer_asset"].invoke(
+            {"asset_name": "$LCRST", "qty": "10", "destination": own_address}))
+        check("tool restricted transfer to tagged ALLOW with txid",
+              tool_rt["decision"]["kind"] == "ALLOW" and bool(tool_rt.get("txid")), tool_rt)
+        rt_sim = client.simulate_intent("transfer", "$LCRST", "10", DEST)
+        check("client simulate restricted transfer to untagged DENYs with tagCheck",
+              rt_sim["decision"]["kind"] == "DENY"
+              and rt_sim.get("tagCheck", {}).get("satisfied") is False, rt_sim)
+
         # Tag checks (v0.49.0): #KYC was assigned to DEST and removed
-        # above, so the reads answer empty / false again — client +
-        # tool shapes on the live API, read-only.
+        # above, so DEST reads empty / false again; own_address holds
+        # #KYC again (restricted-transfer section) — client + tool
+        # shapes on the live API, read-only.
         tags = client.list_tags_for_address(DEST)
         check("client list_tags_for_address: empty list for a fresh address",
               tags.get("address") == DEST and tags.get("tags") == [], tags)
@@ -517,8 +539,9 @@ def main():
               and tag_check.get("qualifier") == "#KYC"
               and tag_check.get("tagged") is False, tag_check)
         holders = client.list_addresses_for_tag("#KYC")
-        check("client list_addresses_for_tag: empty list for an untagged qualifier",
-              holders.get("qualifier") == "#KYC" and holders.get("addresses") == [], holders)
+        check("client list_addresses_for_tag: own address holds #KYC",
+              holders.get("qualifier") == "#KYC"
+              and holders.get("addresses") == [own_address], holders)
         tool_tags = json.loads(by_name["list_tags_for_address"].invoke({"address": DEST}))
         check("tool list_tags_for_address: empty list",
               tool_tags.get("address") == DEST and tool_tags.get("tags") == [], tool_tags)
@@ -529,8 +552,8 @@ def main():
               and tool_check.get("qualifier") == "#KYC", tool_check)
         tool_holders = json.loads(by_name["list_addresses_for_tag"].invoke(
             {"qualifier": "#KYC"}))
-        check("tool list_addresses_for_tag: empty list",
-              tool_holders.get("addresses") == [], tool_holders)
+        check("tool list_addresses_for_tag: own address holds #KYC",
+              tool_holders.get("addresses") == [own_address], tool_holders)
 
         audit = json.loads(by_name["get_audit"].invoke({}))
         check("audit chain valid at end", audit.get("chainValid") is True, audit)

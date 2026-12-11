@@ -60,7 +60,12 @@ export function nameMatchesPattern(
   pattern: string,
 ): boolean {
   const re = new RegExp(pattern);
-  if (kind === 'freeze_asset_address' || kind === 'unfreeze_asset_address' || kind === 'issue_restricted') {
+  if (kind === 'freeze_asset_address' || kind === 'unfreeze_asset_address' || kind === 'issue_restricted' ||
+      (kind === 'transfer_asset' && name.startsWith('$'))) {
+    // A restricted transfer (v0.57.0) is checked the same way: exactly
+    // one leading `$`, then every segment of the remainder must match —
+    // so the default pattern matches the remainder and does not block a
+    // restricted transfer by itself (the tag gate decides instead).
     if (!name.startsWith('$') || name.startsWith('$$')) return false;
     const segments = name.slice(1).split('/');
     return segments.length >= 1 && segments.every((s) => re.test(s));

@@ -347,7 +347,9 @@ const TOOLS: ToolDef[] = [
     description:
       'Transfer an existing Ravencoin asset through the policy engine. Returns the policy decision and, when executed, the txid. ' +
       'Funding gate: a policy ALLOW for more of the asset than the wallet holds is refused with a 403 DENY ' +
-      '(INSUFFICIENT_ASSET_BALANCE) instead of executing.',
+      '(INSUFFICIENT_ASSET_BALANCE) instead of executing. Restricted-tag gate: a transfer of a $-prefixed ' +
+      'restricted asset to an address whose qualifier tags do not satisfy the asset\'s verifier string is ' +
+      'refused with a 403 DENY (DESTINATION_MISSING_QUALIFIER_TAG) and a tagCheck object instead of executing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -374,7 +376,9 @@ const TOOLS: ToolDef[] = [
       'newIpfsHash for reissue), the hash is verified to resolve through the gateway — and, when ' +
       'expectedSha256 is given, the fetched content is hashed and compared. A dead hash or a ' +
       'digest mismatch comes back as DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH, ' +
-      'with a `metadata` object carrying the verdict. Use it to check an action before committing to it.',
+      'with a `metadata` object carrying the verdict. Restricted tags: a simulated transfer of a $-prefixed ' +
+      'restricted asset whose destination tags miss the verifier comes back as DENY with ' +
+      'DESTINATION_MISSING_QUALIFIER_TAG and a `tagCheck` object. Use it to check an action before committing to it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -406,7 +410,9 @@ const TOOLS: ToolDef[] = [
       'matches `expectedSha256` — is refused the same way (403 DENY with ' +
       'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` ' +
       'object); a gateway that still cannot answer leaves the approval ' +
-      'untouched. Returns the execution txid on success. ' +
+      'untouched. A held restricted transfer whose destination tags do not (or no longer) satisfy ' +
+      'the verifier is refused the same way (403 DENY with DESTINATION_MISSING_QUALIFIER_TAG and a ' +
+      '`tagCheck` object). Returns the execution txid on success. ' +
       'For a quorum hold (decision quorumRequired N), one approval returns 202 with ' +
       'approvalsReceived/approvalsRequired until N distinct approvers have approved — ' +
       'the same approver twice counts once — and only the Nth executes. ' +
@@ -1156,7 +1162,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.56.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.57.0' },
       });
     }
     case 'notifications/initialized':

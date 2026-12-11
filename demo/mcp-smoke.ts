@@ -59,6 +59,10 @@
  *       mints a #-prefixed asset (a second issue of the same name
  *       errors), the qualifier can then be assigned with add_tag,
  *       simulate op:'qualifier'
+ *   36. restricted-transfer tag enforcement via MCP (v0.57.0): a
+ *       transfer of a restricted asset to an untagged address errors
+ *       with DESTINATION_MISSING_QUALIFIER_TAG + tagCheck, the tagged
+ *       destination executes, simulate reports the same verdict
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -500,7 +504,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.56.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.57.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -512,7 +516,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.56.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.57.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -809,6 +813,43 @@ async function main(): Promise<void> {
   check('simulate_intent supports op:qualifier',
     qlSim.ok && qlSim.body.simulated === true && qlSim.body.decision?.kind === 'ALLOW' &&
     qlSim.body.funding?.asset === 'RVN' && qlSim.body.funding?.requiredBaseUnits === '100000005000', qlSim.body);
+
+  // 36. restricted-transfer tag enforcement via MCP (v0.57.0) — the
+  // qualifier agent's wallet holds #SMOKEQUAL (section 35); a restricted
+  // asset requiring it transfers there but not to an untagged address.
+  const rtUntagged = (await toolCall('get_wallet_address', { agentId: 'mcp-smoke-rt-untagged' })).body?.address as string;
+  const rtSet = await toolCall('set_policy', {
+    agentId: qlAgent,
+    policy: {
+      ...qlPolicy.body, agentId: qlAgent,
+      allowedDestinations: [qlWallet, rtUntagged],
+      anomalyBurstMinCount: 100000, anomalyMinHistory: 100000,
+    },
+  });
+  check('set_policy for the restricted-transfer agent via MCP 200s',
+    rtSet.ok && rtSet.body.httpStatus === 200, rtSet.body);
+  const rtIssue = await toolCall('issue_restricted_asset', {
+    agentId: qlAgent, name: '$SMOKERT', qty: '100', toAddress: qlWallet,
+    verifierString: '#SMOKEQUAL',
+  });
+  check('issue_restricted_asset $SMOKERT via MCP is ALLOW with txid',
+    rtIssue.ok && rtIssue.body.decision?.kind === 'ALLOW' && !!rtIssue.body.txid, rtIssue.body);
+  const rtMiss = await toolCall('transfer_asset', {
+    agentId: qlAgent, assetName: '$SMOKERT', qty: '10', destination: rtUntagged,
+  });
+  check('transfer_asset to untagged address errors with the tag code + tagCheck',
+    !rtMiss.ok && rtMiss.body.decision?.reasonCodes?.includes('DESTINATION_MISSING_QUALIFIER_TAG') &&
+    rtMiss.body.tagCheck?.satisfied === false, rtMiss.body);
+  const rtHit = await toolCall('transfer_asset', {
+    agentId: qlAgent, assetName: '$SMOKERT', qty: '10', destination: qlWallet,
+  });
+  check('transfer_asset to tagged address via MCP is ALLOW with txid',
+    rtHit.ok && rtHit.body.decision?.kind === 'ALLOW' && !!rtHit.body.txid, rtHit.body);
+  const rtSim = await toolCall('simulate_intent', {
+    op: 'transfer', agentId: qlAgent, assetName: '$SMOKERT', qty: '10', destination: rtUntagged,
+  });
+  check('simulate_intent restricted transfer to untagged DENYs with tagCheck',
+    !rtSim.ok && rtSim.body.decision?.kind === 'DENY' && rtSim.body.tagCheck?.satisfied === false, rtSim.body);
 
   child.kill();
   shuttingDown = true;

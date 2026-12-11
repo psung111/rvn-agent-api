@@ -468,7 +468,9 @@ class RvnApiClient:
         fetched content is hashed and compared. A dead hash or a digest
         mismatch comes back as DENY with IPFS_METADATA_UNRESOLVABLE /
         IPFS_METADATA_MISMATCH, with a ``metadata`` object carrying the
-        verdict.
+        verdict. Restricted tags: a simulated restricted transfer whose
+        destination tags miss the verifier comes back as DENY with
+        DESTINATION_MISSING_QUALIFIER_TAG and a ``tagCheck`` object.
         """
         body: dict[str, Any] = {
             "op": op,

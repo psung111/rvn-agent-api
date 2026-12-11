@@ -39,6 +39,9 @@ export const REASON_CODES = [
   // fetched content misses the expected sha256)
   'IPFS_METADATA_UNRESOLVABLE',
   'IPFS_METADATA_MISMATCH',
+  // DENY (restricted tags — simulate, real submits, and approval time, when a
+  // policy-ALLOW restricted transfer's destination tags miss the verifier)
+  'DESTINATION_MISSING_QUALIFIER_TAG',
   // DENY from the server gates (not the evaluator)
   'RATE_LIMIT_EXCEEDED',
   // Approval-path outcomes, recorded on the resolved decision
@@ -53,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.56.0',
+    version: '0.57.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -723,7 +726,11 @@ export const openApiDocument = {
         summary: 'Transfer an asset',
         description:
           'Policy-gated: per-op transfer cap, approval threshold, destination allowlist, and the ' +
-          'transfer rate-limit bucket. Same status codes as issue.',
+          'transfer rate-limit bucket. Same status codes as issue. Restricted-tag gate (v0.57.0): ' +
+          'a transfer of a $-prefixed restricted asset whose destination qualifier tags do not ' +
+          'satisfy the asset\'s verifier string is refused with a 403 DENY ' +
+          '(DESTINATION_MISSING_QUALIFIER_TAG) and a `tagCheck` object instead of executing; the ' +
+          'asset-name pattern is applied to the name after the $.',
         requestBody: {
           required: true,
           content: {
@@ -1085,7 +1092,11 @@ export const openApiDocument = {
           'turns the ALLOW into a DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH, with ' +
           'the `metadata` object carrying the verdict; a gateway that cannot answer leaves the ALLOW ' +
           'untouched (`verified: null`). With no gateway configured the check never runs and no ' +
-          '`metadata` object appears.',
+          '`metadata` object appears. Restricted tags (v0.57.0): a simulated transfer of a ' +
+          '$-prefixed restricted asset is checked against the destination\'s qualifier tags — a ' +
+          'miss turns the ALLOW into a DENY with DESTINATION_MISSING_QUALIFIER_TAG and a ' +
+          '`tagCheck` object; a node that cannot answer leaves the ALLOW untouched ' +
+          '(`satisfied: null`).',
         requestBody: {
           required: true,
           content: {
@@ -1172,6 +1183,7 @@ export const openApiDocument = {
                         error: { type: 'string', description: 'Gateway / fetch error message when the check could not answer.' },
                       },
                     },
+                    tagCheck: { $ref: '#/components/schemas/RestrictedTagCheck' },
                     note: { type: 'string' },
                   },
                 },
@@ -1197,6 +1209,9 @@ export const openApiDocument = {
           'whose fetched content no longer matches `expectedSha256` — is refused the same way ' +
           '(403 DENY with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a `metadata` ' +
           'object); a gateway that still cannot answer leaves the approval untouched. ' +
+          'A held restricted transfer whose destination tags do not (or no longer) satisfy the ' +
+          'asset\'s verifier string is refused the same way (403 DENY with ' +
+          'DESTINATION_MISSING_QUALIFIER_TAG and a `tagCheck` object). ' +
           'A quorum hold returns 202 with `approvalsReceived` / ' +
           '`approvalsRequired` until N distinct approvers have approved, then executes on the Nth; ' +
           'the same approver approving twice counts once (202, `alreadyCounted: true`); a non-roster ' +
@@ -1220,7 +1235,7 @@ export const openApiDocument = {
           '200': { description: 'Executed (or quorum met and executed).', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApprovalResult' } } } },
           '202': { description: 'Quorum approval recorded; more approvers needed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/QuorumProgress' } } } },
           '401': { $ref: '#/components/responses/Unauthorized' },
-          '403': { description: 'Denied on re-evaluation, funding or IPFS metadata check at approval time, non-roster approver, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '403': { description: 'Denied on re-evaluation, funding, IPFS metadata or restricted-tag check at approval time, non-roster approver, agent mismatch, or scope insufficient.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '404': { description: 'Unknown intent.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '409': { description: 'Intent is not pending approval (already ALLOW/DENY).', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '410': { description: 'Decision expired — submit a new intent.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
@@ -1829,8 +1844,9 @@ export const openApiDocument = {
               'ANOMALY_SUSPECTED / QUORUM_REQUIRED (holds); DESTINATION_BLOCKED / ASSET_NAME_REJECTED / ' +
               'NON_POSITIVE_QTY / ISSUE_CAP_EXCEEDED / DAILY_ISSUE_BUDGET_EXCEEDED / TRANSFER_CAP_EXCEEDED / ' +
               'RATE_LIMIT_EXCEEDED / INSUFFICIENT_ASSET_BALANCE / INSUFFICIENT_RVN_BALANCE / ' +
-              'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH (denies — ' +
-              'the funding and IPFS codes flip a policy ALLOW at simulate / submit time); ' +
+              'IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH / ' +
+              'DESTINATION_MISSING_QUALIFIER_TAG (denies — ' +
+              'the funding, IPFS and restricted-tag codes flip a policy ALLOW at simulate / submit time); ' +
               'DENIED_BY_OWNER / APPROVED (approval-path outcomes).',
           },
           decidedAtMs: { type: 'integer', description: 'Epoch ms when the decision was made.' },
@@ -1931,6 +1947,28 @@ export const openApiDocument = {
           txid: { type: 'string', description: 'Present when ALLOW executed (mock node: a mock txid).' },
           mock: { type: 'boolean', description: 'True when the mock node executed (MOCK_RVN=true).' },
           error: { type: 'string', description: 'Present on a 502 node failure.' },
+          funding: { type: 'object', description: 'Present on a funding-gate DENY: the requirement and balance seen.' },
+          metadata: { type: 'object', description: 'Present on an IPFS-metadata-gate DENY: the hash and gateway verdict.' },
+          tagCheck: { $ref: '#/components/schemas/RestrictedTagCheck' },
+        },
+      },
+      RestrictedTagCheck: {
+        type: 'object',
+        description:
+          'Restricted-transfer tag check (v0.57.0): present on a simulate of a $-prefixed ' +
+          'restricted transfer (policy ALLOW) and on the 403 when the gate flips an ALLOW. ' +
+          '`satisfied: false` flips the decision to DENY; `satisfied: null` means the node ' +
+          'could not answer and the ALLOW stands.',
+        properties: {
+          asset: { type: 'string', description: 'The restricted asset being transferred.' },
+          destination: { type: 'string', description: 'Destination address whose tags were checked.' },
+          verifierString: { type: 'string', nullable: true, description: 'The asset\'s verifier string, or null when it carries none / is unknown.' },
+          requiredQualifiers: { type: 'array', items: { type: 'string' }, description: 'Qualifier refs the verifier names, sorted.' },
+          destinationTags: { type: 'array', items: { type: 'string' }, description: 'Tags the destination actually holds, sorted.' },
+          satisfied: { type: 'boolean', nullable: true, description: 'True when satisfied, false on a definitive miss, null when unknown.' },
+          reasonCode: { type: 'string', enum: ['DESTINATION_MISSING_QUALIFIER_TAG'], description: 'Reason code reported when satisfied is false.' },
+          reason: { type: 'string', description: 'Human-readable reason for the verdict.' },
+          error: { type: 'string', description: 'Node error message when the check could not answer.' },
         },
       },
       HeldResult: {

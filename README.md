@@ -67,7 +67,7 @@ verifies clean.
 | GET | `/v1/assets/tags/:address` | the `#QUALIFIER` tags an address holds (sorted, empty when none; read-only) |
 | GET | `/v1/assets/check-tag?address=&qualifier=` | whether an address holds one qualifier tag (read-only; the gate check for a restricted transfer) |
 | GET | `/v1/assets/addresses-for-tag?qualifier=` | the addresses holding one qualifier tag (sorted, empty when none; read-only) |
-| POST | `/v1/assets/transfer` | transfer an asset (policy-gated) |
+| POST | `/v1/assets/transfer` | transfer an asset (policy-gated; a restricted `$NAME` transfer to an address whose qualifier tags miss the verifier DENYs with `DESTINATION_MISSING_QUALIFIER_TAG` and a `tagCheck` object) |
 | GET | `/v1/assets?pattern=` | list assets |
 | GET | `/v1/assets/:name` | asset details |
 | POST | `/v1/intents/simulate` | dry-run an issue/reissue/transfer/sub-asset/unique/freeze/unfreeze/addtag/removetag through policy — no side effects; balance-aware (a policy ALLOW the wallet cannot fund DENYs with `INSUFFICIENT_ASSET_BALANCE` / `INSUFFICIENT_RVN_BALANCE`, with a `funding` object carrying the requirement and the balance seen — the requirement includes the estimated miner fee; a freeze, unfreeze, addtag, or removetag needs only the miner fee) |
@@ -291,6 +291,23 @@ accepts `$`-prefixed names on plain issue as a stand-in for ravend's
 `issuerestrictedasset` (kept for test setup; it records no verifier —
 use `/v1/assets/issue-restricted` for a real restricted issuance); on a
 real node the `freezeaddress` RPC enforces restricted-ness itself.
+
+Restricted transfers are tag-enforced (v0.57.0): a policy-ALLOW transfer
+of a `$NAME` asset is checked against the destination's qualifier tags
+in the same gate position as funding — if the tags do not satisfy the
+asset's verifier string (`&` / `|` / `!` / parentheses over `#QUALIFIER`
+refs), the transfer is refused with a 403 DENY
+(`DESTINATION_MISSING_QUALIFIER_TAG`) and a `tagCheck` object naming the
+verifier, the qualifiers it requires, and the tags the destination
+actually holds, instead of executing. `simulate` reports the same
+verdict with zero side effects, and a held restricted transfer is
+re-checked at approval time, so a tag removed while the hold waited
+still blocks execution. An empty verifier means no tag restriction, a
+plain asset is never checked, and a node that cannot answer leaves the
+ALLOW untouched (`satisfied: null`, like the funding check's
+`funded: null`). The asset-name pattern is applied to the name after
+the leading `$` for transfers too, so the default pattern does not
+block a restricted transfer by itself.
 Holds approve/deny through the normal path, with the same audit,
 webhook, and Telegram treatment as any other intent.
 

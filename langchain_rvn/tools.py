@@ -275,6 +275,10 @@ def build_tools(client: RvnApiClient) -> list:
         a base-unit decimal string. Returns the intent and its decision.
         Funding gate: a policy ALLOW for more of the asset than the wallet
         holds comes back as DENY with INSUFFICIENT_ASSET_BALANCE instead of
+        executing. Restricted-tag gate: a transfer of a $-prefixed
+        restricted asset to an address whose qualifier tags do not satisfy
+        the asset's verifier string comes back as DENY with
+        DESTINATION_MISSING_QUALIFIER_TAG and a tagCheck object instead of
         executing."""
         try:
             return _dump(client.transfer_asset(asset_name, qty, destination))
@@ -324,7 +328,9 @@ def build_tools(client: RvnApiClient) -> list:
         issue / subasset / unique / restricted / qualifier, new_ipfs_hash for reissue), a dead hash
         or a digest mismatch (expected_sha256) comes back as DENY with
         IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH and a metadata
-        object. Always simulate
+        object. Restricted tags: a simulated restricted transfer whose
+        destination tags miss the verifier comes back as DENY with
+        DESTINATION_MISSING_QUALIFIER_TAG and a tagCheck object. Always simulate
         before acting when unsure."""
         try:
             return _dump(
@@ -352,7 +358,10 @@ def build_tools(client: RvnApiClient) -> list:
         resolves through the configured gateway — or whose fetched content
         no longer matches ``expectedSha256`` — is refused the same way
         with IPFS_METADATA_UNRESOLVABLE / IPFS_METADATA_MISMATCH; a gateway
-        that still cannot answer leaves the approval untouched. Only call this after
+        that still cannot answer leaves the approval untouched. A held
+        restricted transfer whose destination tags do not (or no longer)
+        satisfy the verifier is refused the same way with
+        DESTINATION_MISSING_QUALIFIER_TAG. Only call this after
         a human has approved the hold — it moves real funds/supply. For a
         quorum hold, one approval returns the progress
         (approvalsReceived/approvalsRequired, plus approversTotal when a

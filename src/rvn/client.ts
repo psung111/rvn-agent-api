@@ -369,7 +369,7 @@ export class RvnRpcClient implements RvnNode {
     // listassets "( asset_name )" verbose — verbose=true returns per-asset objects.
     // The asset registry is chain-global, so this always uses the base
     // URL even on a wallet-scoped client (v0.43.0).
-    const raw = await this.call<Record<string, { amount: number; units: number; reissuable: number; ipfs_hash?: string }>>(
+    const raw = await this.call<Record<string, { amount: number; units: number; reissuable: number; ipfs_hash?: string; verifier_string?: string }>>(
       'listassets',
       [pattern, true],
       { base: true },
@@ -380,6 +380,10 @@ export class RvnRpcClient implements RvnNode {
       units: a.units,
       reissuable: a.reissuable === 1,
       ipfsHash: a.ipfs_hash || undefined,
+      // Restricted assets (v0.57.0): ravend reports the verifier string
+      // on getassetdata/listassets; the restricted-transfer tag gate
+      // reads it, so it must survive the mapping (empty = no restriction).
+      verifierString: a.verifier_string || undefined,
     }));
   }
 
@@ -391,6 +395,7 @@ export class RvnRpcClient implements RvnNode {
         units: number;
         reissuable: number;
         ipfs_hash?: string;
+        verifier_string?: string;
       }>('getassetdata', [name], { base: true });
       if (!a) return null;
       return {
@@ -399,6 +404,7 @@ export class RvnRpcClient implements RvnNode {
         units: a.units,
         reissuable: a.reissuable === 1,
         ipfsHash: a.ipfs_hash || undefined,
+        verifierString: a.verifier_string || undefined,
       };
     } catch {
       return null;

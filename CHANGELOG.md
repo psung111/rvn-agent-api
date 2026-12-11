@@ -1,4 +1,79 @@
 # Changelog
+## 2026-12-11 — v0.57.0 (Restricted-transfer tag enforcement, item complete)
+
+- Restricted-transfer tag enforcement: the verifier string recorded at
+  restricted issuance (v0.55.0) is now enforced on transfer, so the
+  restriction is no longer advisory. New
+  `src/policy/restricted-tags.ts` — `evaluateVerifierString()` (the
+  boolean grammar over `#QUALIFIER` tags: `&` / `|` / `!` /
+  parentheses, `&` binding tighter than `|`; an empty verifier is
+  satisfied, a malformed one returns null), `qualifiersInVerifier()`,
+  `checkRestrictedTags()` (read-only `getAssetData` +
+  `listTagsForAddress`; an unknown asset, a node error, or a malformed
+  verifier is `satisfied: null` — unknown, never a denial — exactly
+  like the funding check's `funded: null`), and
+  `applyRestrictedTagCheck()`. The gate sits in the same position as
+  funding — after it, only while the decision is still ALLOW, only for
+  `transfer_asset` intents with a `$`-prefixed name: a destination
+  whose qualifier tags do not satisfy the verifier becomes a 403 DENY
+  (`DESTINATION_MISSING_QUALIFIER_TAG`) with a `tagCheck` object
+  (verifier, required qualifiers, destination tags) instead of
+  executing — nothing moves, no `EXECUTION_FAILED`, approve 409s.
+  `simulate` reports the same verdict with zero side effects (an
+  unfunded restricted transfer still DENYs on funding first, with no
+  `tagCheck`), and held restricted transfers are re-checked at
+  approval time: an untagged hold, or a tag removed while the hold
+  waited, ends as a 403 DENY audited with `atApproval: true` and the
+  `intent.denied` webhook, mirroring the funding/IPFS approval gates.
+  The asset-name pattern is now applied to the name after the leading
+  `$` for transfers too (like freeze/issue-restricted), so the default
+  pattern matches the remainder and does not block a restricted
+  transfer by itself — the tag gate decides instead. The real client
+  now maps ravend's `verifier_string` onto `AssetInfo.verifierString`
+  in `getAssetData` / `listAssets`; it was previously dropped, so on a
+  live node the gate would have read no verifier and enforced nothing.
+- No new route or tool: the MCP `transfer_asset` / `simulate_intent` /
+  `approve_intent` and LangChain client/tool descriptions now name the
+  gate (37 tools, count unchanged), and the OpenAPI spec gained the
+  reason code plus a `RestrictedTagCheck` schema referenced from
+  simulate and `SubmitResult` (the drift test's expected-code list
+  updated). `initialize` now reports server version 0.57.0
+  (`src/mcp.ts`, `package.json`, `langchain_rvn/pyproject.toml`);
+  README transfer row updated and the "Restricted assets" section
+  gained the enforcement paragraph.
+- New checks: `pnpm test:restricted-transfer`
+  (`demo/restricted-transfer-test.ts`, 80 checks — evaluator units
+  incl. AND/OR/NOT/parens/precedence/sub-qualifier/case/malformed,
+  stub-node degradation units, the stubbed-fetch real-client
+  `verifier_string` mapping, and a booted-API integration under the
+  default name pattern: simulate DENY/ALLOW with `tagCheck` and zero
+  side effects, untagged and partial-tag 403s with audit proof and
+  approve-409, tagged execution, OR/NOT/empty verifiers, a plain asset
+  untouched with no `tagCheck`, funding-first on an unknown restricted
+  asset, and both approval-time re-checks — untagged hold and
+  tag-removed-while-waiting), a new MCP smoke section (36), and
+  `pnpm test:langchain` (37 tools, client + tool restricted-transfer
+  shape; the tag-check holder expectations updated since the agent's
+  own address holds `#KYC` again by then). `pnpm demo`,
+  `pnpm mcp-smoke`, and every `test:*` suite still green (all 42
+  `demo/*-test.ts` files swept individually, exit 0 each).
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:restricted-transfer`
+  script. No local Postgres on this VM, so the Postgres live legs were
+  skipped (as in recent sessions); the slice needs no migration. The
+  real-node `verifier_string` mapping is implemented against the
+  documented `getassetdata` shape and is NOT verified against a live
+  ravend (no live node here) — the mock leg and the stubbed-fetch unit
+  are what the suite exercises. One harness note: the first MCP smoke
+  run failed only the new simulate check — a simulate DENY surfaces as
+  `isError` through MCP, so the check asserts `!ok` with the DENY
+  payload; re-run against a fresh API green, no product code at fault.
+- The restricted-transfer item is complete; the next top item is
+  webhook dead-letter replay.
+
 ## 2026-12-10 — v0.56.0 (Qualifier asset issuance, item complete)
 
 - Qualifier asset issuance: `POST /v1/assets/issue-qualifier` mints

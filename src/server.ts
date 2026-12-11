@@ -29,15 +29,18 @@ import {
   anomalyConfigFromPolicy,
   applyFunding,
   applyIpfsMetadataCheck,
+  applyRestrictedTagCheck,
   applyPreset,
   checkFunding,
   checkIpfsMetadata,
+  checkRestrictedTags,
   createsSupply,
   defaultPolicy,
   detectAnomalies,
   evaluateIntent,
   ipfsConfigFromEnv,
   ipfsHashFor,
+  isRestrictedTransfer,
   isExpired,
   isValidSha256Hex,
   newPolicyVersion,
@@ -55,6 +58,7 @@ import {
   type Decision,
   type FundingCheck,
   type IpfsMetadataCheck,
+  type RestrictedTagCheck,
   type PolicyReplacementSource,
   type RateLimitConfig,
   type RvnIntent,
@@ -804,6 +808,27 @@ async function main() {
         body: { error: 'denied on funding check at approval time', decision: denied, funding },
       };
     }
+    // Restricted-tag re-check at approval time (v0.57.0): the submit-time
+    // gate never runs on a hold, and a tag can be removed while a hold
+    // waits — a held restricted transfer to an address that does not
+    // (or no longer) satisfy the asset's verifier string ends here as a
+    // DENY instead of executing. Same shape as the funding gate; a node
+    // that cannot answer (satisfied: null) leaves the approval untouched.
+    if (isRestrictedTransfer(intent)) {
+      const tagCheck = await checkRestrictedTags(intent, node);
+      if (tagCheck.satisfied === false) {
+        const denied = applyRestrictedTagCheck(fresh, tagCheck);
+        await store.audit.append('DECISION', intent.id, intent.agentId, {
+          kind: 'DENY', reasonCodes: denied.reasonCodes, atApproval: true,
+        });
+        await store.intents.putDecision(id, denied);
+        await deliverWebhook('intent.denied', intent, { decision: denied });
+        return {
+          status: 403,
+          body: { error: 'denied on restricted-tag check at approval time', decision: denied, tagCheck },
+        };
+      }
+    }
     // IPFS metadata re-check at approval time (v0.54.0): a hold whose
     // hash was unverifiable at submit — the gateway was down, so the
     // check came back verified: null — or whose hash died (or whose
@@ -925,6 +950,7 @@ async function main() {
     // is debited from the same balance the check saw.
     let funding: FundingCheck | undefined;
     let metadata: IpfsMetadataCheck | undefined;
+    let tagCheck: RestrictedTagCheck | undefined;
     let walletAddress: string | undefined;
     let walletNode: RvnNode = node;
     if (decision.kind === 'ALLOW') {
@@ -946,6 +972,18 @@ async function main() {
     if (decision.kind === 'ALLOW' && ipfs.enabled && ipfsHashFor(intent) !== undefined) {
       metadata = await checkIpfsMetadata(intent, ipfs);
       decision = applyIpfsMetadataCheck(decision, metadata);
+    }
+    // Restricted-tag gate (v0.57.0): the same position as the funding
+    // gate — a policy-ALLOW transfer of a restricted asset to an address
+    // whose qualifier tags do not satisfy the asset's verifier string
+    // becomes a DENY (DESTINATION_MISSING_QUALIFIER_TAG, with the
+    // tagCheck object in the 403 body) instead of executing. Runs only
+    // while the decision is still ALLOW after funding; a node that
+    // cannot answer (satisfied: null) leaves the ALLOW untouched, like
+    // the funding check's funded: null.
+    if (decision.kind === 'ALLOW' && isRestrictedTransfer(intent)) {
+      tagCheck = await checkRestrictedTags(intent, node);
+      decision = applyRestrictedTagCheck(decision, tagCheck);
     }
     await store.intents.putIntent(intent);
     await store.intents.putDecision(intent.id, decision);
@@ -1019,6 +1057,9 @@ async function main() {
       // Present only when the IPFS gate flipped the ALLOW: the hash, the
       // gateway verdict, and the fetched digest, so the agent knows why.
       ...(metadata !== undefined ? { metadata } : {}),
+      // Present only when the restricted-tag gate flipped the ALLOW: the
+      // verifier, the tags required, and the tags the destination holds.
+      ...(tagCheck !== undefined ? { tagCheck } : {}),
     });
   };
 
@@ -2061,11 +2102,22 @@ async function main() {
       metadata = await checkIpfsMetadata(intent, ipfs);
       finalDecision = applyIpfsMetadataCheck(finalDecision, metadata);
     }
+    // Restricted-tag gate (v0.57.0): a simulated restricted transfer to
+    // an address whose tags do not satisfy the verifier reports the DENY
+    // it would get, with the tagCheck object — read-only node lookups,
+    // like funding. A node that cannot answer leaves the ALLOW untouched
+    // (satisfied: null).
+    let tagCheck: RestrictedTagCheck | undefined;
+    if (finalDecision.kind === 'ALLOW' && isRestrictedTransfer(intent)) {
+      tagCheck = await checkRestrictedTags(intent, node);
+      finalDecision = applyRestrictedTagCheck(finalDecision, tagCheck);
+    }
     return {
       simulated: true,
       decision: finalDecision,
       funding,
       ...(metadata !== undefined ? { metadata } : {}),
+      ...(tagCheck !== undefined ? { tagCheck } : {}),
       note: 'dry run — no intent stored, no spend recorded, no audit entry, nothing executed; wallet balance checked (read-only)',
     };
   });

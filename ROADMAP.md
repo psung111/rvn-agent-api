@@ -1846,16 +1846,45 @@ and logs the result in CHANGELOG.md.
   claim was never tested. The README and the test comments now state the
   accurate semantics. The qualifier-assets item is complete; the next
   top item is restricted-transfer tag enforcement.
-- [ ] **Restricted-transfer tag enforcement** — the qualifier tag checks
-  exist as reads (v0.49.0) but nothing enforces them: a transfer of a
-  `$` restricted asset to an address that does not hold the required
-  qualifier tag still executes, so the restriction is advisory only.
-  Enforce it in the policy-gated flow — a transfer of a restricted asset
-  to an untagged address holds or denies with a new reason code (the
-  required qualifier named per restricted asset, or per transfer), with
-  the tag check running in the same gate position as funding, so a
-  compromised or unvetted address cannot receive a restricted asset
-  through the API.
+- [x] 2026-12-11 — v0.57.0 restricted-transfer tag enforcement (item
+  complete): the verifier string recorded at restricted issuance
+  (v0.55.0) is now enforced on transfer. New
+  `src/policy/restricted-tags.ts` — `evaluateVerifierString()` (the
+  `&` / `|` / `!` / parens grammar over `#QUALIFIER` refs, `&` binding
+  tighter than `|`; empty verifier satisfied, malformed -> null),
+  `checkRestrictedTags()` (read-only `getAssetData` +
+  `listTagsForAddress`; unknown asset, node error, or malformed
+  verifier -> `satisfied: null`, never a denial, like funding's
+  `funded: null`), and `applyRestrictedTagCheck()`. The gate sits in
+  the same position as funding — after it, only on a policy ALLOW, only
+  for `transfer_asset` intents with a `$` name: a destination whose
+  tags miss the verifier becomes a 403 DENY
+  (`DESTINATION_MISSING_QUALIFIER_TAG`) with a `tagCheck` object
+  (verifier, required qualifiers, destination tags) instead of
+  executing; `simulate` reports the same verdict with zero side
+  effects, and held restricted transfers are re-checked at approval
+  time (an untagged hold, or a tag removed while it waited, ends 403
+  DENY audited `atApproval: true`). The asset-name pattern is now
+  applied after the leading `$` for transfers too, so the default
+  pattern does not block a restricted transfer by itself. The real
+  client now maps ravend's `verifier_string` onto
+  `AssetInfo.verifierString` in `getAssetData` / `listAssets` (it was
+  dropped, so the gate would have read no verifier on a live node).
+  No new route or tool: MCP `transfer_asset` / `simulate_intent` /
+  `approve_intent` and LangChain descriptions name the gate, OpenAPI
+  gained the reason code + `RestrictedTagCheck` schema (drift test
+  updated). Verified with new `pnpm test:restricted-transfer`
+  (`demo/restricted-transfer-test.ts`, 80 checks — evaluator units
+  incl. precedence/NOT/parens/malformed, stub-node degradation, the
+  real-client mapping, and a booted-API integration: simulate
+  DENY/ALLOW with tagCheck and zero side effects, untagged/partial
+  403s with audit proof, tagged execution, OR/NOT/empty verifiers,
+  plain asset untouched, funding-first on an unknown asset, and both
+  approval-time re-checks), a new MCP smoke section (36), and
+  `pnpm test:langchain` (37 tools, client + tool restricted-transfer
+  shape); demo, mcp-smoke, and every `test:*` suite still green. The
+  restricted-transfer item is complete; the next top item is webhook
+  dead-letter replay.
 - [ ] **Webhook dead-letter replay** — a webhook delivery retries and
   then gives up, audited as `WEBHOOK_DELIVERY_FAILED` (v0.15.0–v0.17.0),
   but the event is gone after that: there is no way to re-send it once
