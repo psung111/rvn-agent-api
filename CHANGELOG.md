@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-12 — v0.58.0 (Webhook dead-letter replay, item complete)
+
+- Webhook dead-letter replay: a delivery that exhausts its retries is
+  persisted instead of vanishing, so a missed decision or execution
+  event can be recovered once the endpoint is back — without re-running
+  the intent that produced it. `WebhookDispatcher.deliverDetailed` now
+  returns each failure's exact payload, attempt count and last error
+  (a sender that throws is retried like an HTTP failure and its message
+  recorded — previously it aborted that endpoint's retries; `deliver()`
+  still rethrows after retries). The server stores the failure via the
+  new `deadLetters` seam on the `Store` interface
+  (`src/webhooks/dead-letter.ts`; memory backend plus Postgres over
+  migration `0008_webhook_dead_letters`, payload as JSONB, pending =
+  `resolved_at_ms IS NULL`) before auditing `WEBHOOK_DELIVERY_FAILED`
+  with the `deadLetterId`; a failed persist is logged and the audit
+  entry still lands. New routes: `GET /v1/webhooks/dead-letters`
+  (pending newest first, `?includeResolved=true` also shows recovered
+  letters, `?limit=` default 50 max 500), `POST
+  /v1/webhooks/dead-letters/:id/replay` (re-sends the stored payload
+  unchanged — same atMs — with an `x-rvn-replay: 1` header, signed with
+  the endpoint's current secret/retry config when it is still
+  configured and unsigned when it is not; 404 unknown, 409 already
+  resolved so a landed event is never duplicated, 502 while the
+  endpoint still refuses with attempts/replayCount/lastError updated),
+  and `POST /v1/webhooks/dead-letters/replay` (batch drain, oldest
+  first, limit default 50 max 200, `moreMayRemain`, always 200 with
+  per-letter results). Replays audit as WEBHOOK_DELIVERY /
+  WEBHOOK_DELIVERY_FAILED with `replay: true` and the letter id, so
+  metrics count the recovery; `/v1/health` reports
+  `webhooks.deadLetters` (pending count, best-effort). Under auth a
+  per-agent key lists and replays only its own agent's letters (403
+  otherwise, audited), and the read/write scope gate applies by method
+  as everywhere else.
+- New `list_dead_letters` / `replay_dead_letter` /
+  `replay_dead_letters` MCP tools and LangChain client methods + tools
+  (40 tools now), keeping the "adapters cover every route" invariant,
+  and the OpenAPI spec gained the three routes plus `WebhookPayload` /
+  `WebhookDeadLetter` schemas (the drift test covers them).
+  `initialize` now reports server version 0.58.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README route table
+  gained the rows and the Webhooks section gained the replay flow.
+- New checks: `pnpm test:dead-letters` (`demo/dead-letter-test.ts`, 47
+  checks — dispatcher failure-record and replay units incl. throwing
+  senders, unconfigured-endpoint replay, and signature/header proofs;
+  memory-seam units; and booted-API integrations against a stub
+  receiver that starts down: ALLOW issue persists decided+executed
+  letters, health/audit name them, replay-while-down 502s and
+  accumulates attempts, recovery replay lands the stored payload
+  unchanged and resolves, re-replay 409s, unknown 404s, batch drain,
+  includeResolved, replay audit entries, plus an auth-on leg —
+  per-agent visibility, foreign-replay 403, read-only-key 403, keyless
+  401, owner replay), dead-letter checks in `pnpm test:store` (both
+  backends), migration/partition test updates for 0008, a new MCP
+  smoke section (37), and `pnpm test:langchain` (40 tools, client +
+  tool dead-letter shape). `pnpm build` clean, `pnpm demo` green
+  (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit chain valid),
+  `pnpm mcp-smoke` all green, and all 43 `demo/*-test.ts` suites swept
+  individually, exit 0 each.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`, `node_modules/.bin/tsx`,
+  plus a fresh venv Python with langchain-core for the adapter test);
+  `package.json` scripts are unchanged in content apart from the new
+  `test:dead-letters` script. No local Postgres on this VM, so the
+  Postgres live legs (including the new 0008 table and the Postgres
+  dead-letter seam) were skipped, as in recent sessions; the migration
+  and seam follow the existing api_keys/wallets patterns and the fake-
+  pool migration runner covers 0008's apply/record path.
+- The webhook dead-letter replay item is complete; the backlog was down
+  to one item, so five new items were appended to ROADMAP.md from real
+  product needs: operator CLI dead letters, scheduled dead-letter
+  auto-replay, approver activity stats, store backup export, and
+  policy change impact preview. The next top item is the intent
+  history query.
+
 ## 2026-12-11 — v0.57.0 (Restricted-transfer tag enforcement, item complete)
 
 - Restricted-transfer tag enforcement: the verifier string recorded at

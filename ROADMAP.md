@@ -1885,14 +1885,35 @@ and logs the result in CHANGELOG.md.
   shape); demo, mcp-smoke, and every `test:*` suite still green. The
   restricted-transfer item is complete; the next top item is webhook
   dead-letter replay.
-- [ ] **Webhook dead-letter replay** — a webhook delivery retries and
-  then gives up, audited as `WEBHOOK_DELIVERY_FAILED` (v0.15.0–v0.17.0),
-  but the event is gone after that: there is no way to re-send it once
-  the endpoint recovers, so an operator's downstream system silently
-  misses a decision or execution. Persist failed deliveries (event,
-  endpoint, payload, attempts) in the store and add a replay route that
-  re-sends them, so missed events can be recovered without re-running
-  the intents that produced them.
+- [x] 2026-12-12 — v0.58.0 Webhook dead-letter replay (item complete):
+  a delivery that exhausts its retries is persisted as a dead letter
+  instead of vanishing. `deliverDetailed` now returns each failure's
+  payload, attempt count and last error (a throwing sender is retried
+  like an HTTP failure and its message recorded); the server stores it
+  via the new `deadLetters` store seam (memory + Postgres, migration
+  `0008_webhook_dead_letters`) before auditing
+  `WEBHOOK_DELIVERY_FAILED` with the `deadLetterId`. New
+  `GET /v1/webhooks/dead-letters` (pending newest first,
+  `includeResolved` shows recovered letters),
+  `POST /v1/webhooks/dead-letters/:id/replay` (re-sends the stored
+  payload unchanged — same atMs, `x-rvn-replay: 1` header, signed with
+  the endpoint's current secret when still configured, unsigned when
+  it is not; 404 unknown, 409 already resolved, 502 while the
+  endpoint still refuses, attempts/lastError accumulate) and
+  `POST /v1/webhooks/dead-letters/replay` (batch, oldest first, limit
+  50/200, per-letter results). Replays audit as
+  WEBHOOK_DELIVERY(_FAILED) with `replay: true`; `/v1/health` reports
+  `webhooks.deadLetters`; under auth a per-agent key sees/replays only
+  its own agent's letters. New `list_dead_letters` /
+  `replay_dead_letter` / `replay_dead_letters` MCP tools and LangChain
+  client methods + tools (40 tools now). Verified with new
+  `pnpm test:dead-letters` (47 checks — dispatcher/store units plus a
+  down-receiver integration: persist, failed replay, recovery, batch
+  drain, auth binding), dead-letter checks in `pnpm test:store` (both
+  backends), migration/partition updates for 0008, an MCP smoke
+  section (37), and `pnpm test:langchain` (40 tools); demo, mcp-smoke,
+  and every `test:*` suite still green. The next top item is the
+  intent history query.
 - [ ] **Intent history query** — the API has the pending list and the
   audit chain, but no way to list past intents by agent, kind, or
   decision over a time range, so an operator or monitoring agent has to
@@ -1901,6 +1922,33 @@ and logs the result in CHANGELOG.md.
   `since` / `until`, `limit`), read-only, returning intents with their
   stored decisions, so past activity is queryable without touching the
   audit chain.
+- [ ] **Operator CLI dead letters** — the CLI covers holds, audit and
+  policy, but recovering a missed webhook still means hand-rolled curl
+  against the dead-letter routes. Add `dead-letters [--resolved]` and
+  `replay <id|--all>` commands so the recovery flow is one-liners like
+  the rest of the operator surface.
+- [ ] **Scheduled dead-letter auto-replay** — replay is manual today: an
+  endpoint that recovers at 3am waits for an operator. Add an opt-in
+  sweep (env-configured interval + max age) that replays pending
+  letters oldest-first with a per-letter cooldown, audited exactly like
+  a manual replay, so transient outages heal themselves without
+  hammering a still-down endpoint.
+- [ ] **Approver activity stats** — metrics count decisions and hold
+  age, but not who resolved what: add per-approver counts (approvals,
+  denies, median time-to-resolve, quorum contributions) over a window,
+  so an operator can see whether approval duty is balanced or one
+  person is the bottleneck.
+- [ ] **Store backup export** — Postgres is the durable backend, but
+  there is no portable snapshot: add an operator export (policies,
+  intents/decisions, audit chain with its verification proof, dead
+  letters, key hashes) to a single JSON document and a matching
+  restore-into-empty-store path, so moving hosts does not mean
+  hand-copying tables.
+- [ ] **Policy change impact preview** — PUT replaces a policy blind:
+  add a preview that re-evaluates the agent's recent intents under the
+  proposed policy and reports how many decisions would have changed
+  (ALLOW→hold, hold→DENY, …), so tightening a cap is an informed
+  change instead of a surprise.
 
 ## Done
 

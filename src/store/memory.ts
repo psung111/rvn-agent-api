@@ -4,7 +4,8 @@ import { defaultPolicy, InMemoryIssueLedger, pruneVersions } from '../policy/ind
 import type { PolicyVersion } from '../policy/history.js';
 import type { AuditEntry, AuditKind } from '../audit.js';
 import type { Decision, RvnIntent, RvnPolicy } from '../policy/index.js';
-import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore } from './types.js';
+import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
+import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
 
 class MemoryPolicyStore implements PolicyStore {
   private policies = new Map<string, RvnPolicy>([['*', defaultPolicy()]]);
@@ -159,6 +160,55 @@ class MemoryWalletStore implements WalletStore {
   }
 }
 
+class MemoryWebhookDeadLetterStore implements WebhookDeadLetterStore {
+  private letters = new Map<string, WebhookDeadLetter>();
+  async add(letter: WebhookDeadLetter): Promise<void> {
+    this.letters.set(letter.id, { ...letter, payload: { ...letter.payload } });
+  }
+  async get(id: string): Promise<WebhookDeadLetter | undefined> {
+    const letter = this.letters.get(id);
+    return letter ? { ...letter, payload: { ...letter.payload } } : undefined;
+  }
+  async list(options: { limit?: number; includeResolved?: boolean } = {}): Promise<WebhookDeadLetter[]> {
+    const n = Math.min(Math.max(options.limit ?? 50, 1), 500);
+    return [...this.letters.values()]
+      .filter((l) => options.includeResolved || l.resolvedAtMs === undefined)
+      .sort((a, b) => b.createdAtMs - a.createdAtMs || b.id.localeCompare(a.id))
+      .slice(0, n)
+      .map((l) => ({ ...l, payload: { ...l.payload } }));
+  }
+  async pending(limit = 50): Promise<WebhookDeadLetter[]> {
+    const n = Math.min(Math.max(limit, 1), 500);
+    return [...this.letters.values()]
+      .filter((l) => l.resolvedAtMs === undefined)
+      .sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id))
+      .slice(0, n)
+      .map((l) => ({ ...l, payload: { ...l.payload } }));
+  }
+  async countPending(): Promise<number> {
+    return [...this.letters.values()].filter((l) => l.resolvedAtMs === undefined).length;
+  }
+  async markReplay(
+    id: string,
+    outcome: { atMs: number; attempts: number; ok: boolean; error?: string },
+  ): Promise<WebhookDeadLetter | undefined> {
+    const letter = this.letters.get(id);
+    if (!letter) return undefined;
+    const updated: WebhookDeadLetter = {
+      ...letter,
+      attempts: letter.attempts + outcome.attempts,
+      replayCount: letter.replayCount + 1,
+      lastReplayAtMs: outcome.atMs,
+      updatedAtMs: outcome.atMs,
+      ...(outcome.ok
+        ? { resolvedAtMs: outcome.atMs }
+        : { lastError: outcome.error ?? letter.lastError }),
+    };
+    this.letters.set(id, updated);
+    return { ...updated, payload: { ...updated.payload } };
+  }
+}
+
 /** Ephemeral backend: everything lives in process memory. */
 export class MemoryStore implements Store {
   readonly kind = 'memory' as const;
@@ -171,6 +221,7 @@ export class MemoryStore implements Store {
   readonly ratelimits = new MemoryRateLimitStore();
   readonly apikeys = new MemoryApiKeyStore();
   readonly wallets = new MemoryWalletStore();
+  readonly deadLetters = new MemoryWebhookDeadLetterStore();
   async close(): Promise<void> {
     // Nothing to release.
   }

@@ -38,6 +38,14 @@
  * WEBHOOK_DELIVERY_FAILED, exactly like approval-notification failures.
  * The payload carries only public intent facts: no secrets, no policy
  * internals beyond the decision's reason codes.
+ *
+ * Dead-letter replay (v0.58.0): `deliverDetailed` also returns each
+ * failed endpoint's payload, attempt count and last error so the server
+ * can persist it as a dead letter, and `replay()` re-sends a stored
+ * payload to its endpoint (with the endpoint's current secret/retry
+ * config when it is still configured, unsigned otherwise) once the
+ * endpoint recovers — a missed event is recoverable without re-running
+ * the intent that produced it.
  */
 import { createHmac } from 'node:crypto';
 import type { Decision, RvnIntent } from '../policy/types.js';
@@ -344,25 +352,42 @@ export class WebhookDispatcher {
   }
 
   /**
-   * One endpoint, with retries: true when an attempt came back ok, false
-   * when every attempt failed. A sender that throws (network error)
-   * propagates — `deliver()` keeps that behavior, `deliverDetailed()`
-   * catches it per endpoint instead.
+   * One endpoint, with retries: ok when an attempt came back ok, plus how
+   * many attempts were made and the last failure seen (HTTP status or the
+   * sender's error message) for the dead-letter record. A sender that
+   * throws (network error) counts as a failed attempt and is retried like
+   * a non-ok status — `deliver()` rethrows it after retries to keep its
+   * historical behavior, `deliverDetailed()` reports it per endpoint.
    */
-  private async attemptEndpoint(config: WebhookConfig, body: string, event: WebhookEvent): Promise<boolean> {
+  private async attemptEndpoint(
+    config: WebhookConfig,
+    body: string,
+    event: WebhookEvent,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ ok: boolean; attempts: number; error?: string; thrown?: unknown }> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'x-rvn-event': event,
+      ...extraHeaders,
       ...(config.secret ? { 'x-rvn-signature': signPayload(config.secret, body) } : {}),
     };
     // Retries with exponential backoff per the effective retry options;
     // then give up on this endpoint — the caller audits the failure and
     // never fails the original request.
     const retry = resolveWebhookRetry(this.retry, config.retry);
+    let error: string | undefined;
+    let thrown: unknown;
     for (let attempt = 1; ; attempt++) {
-      const { ok } = await this.sender(config.url, body, headers);
-      if (ok) return true;
-      if (attempt >= retry.maxAttempts) return false;
+      try {
+        const { ok, status } = await this.sender(config.url, body, headers);
+        if (ok) return { ok: true, attempts: attempt };
+        error = `endpoint answered HTTP ${status}`;
+        thrown = undefined;
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+        thrown = err;
+      }
+      if (attempt >= retry.maxAttempts) return { ok: false, attempts: attempt, error, thrown };
       await this.sleep(retryDelayMs(retry, attempt));
     }
   }
@@ -384,7 +409,13 @@ export class WebhookDispatcher {
     const body = JSON.stringify(buildWebhookPayload(event, intent, extra));
     const failed: string[] = [];
     for (const config of targets) {
-      if (!(await this.attemptEndpoint(config, body, event))) failed.push(config.url);
+      const result = await this.attemptEndpoint(config, body, event);
+      if (!result.ok) {
+        // A sender that threw on the final attempt propagates, exactly as
+        // it did before dead letters recorded the error instead.
+        if (result.thrown !== undefined) throw result.thrown;
+        failed.push(config.url);
+      }
     }
     if (failed.length > 0) {
       throw new Error(`webhook delivery failed for ${failed.length} endpoint(s): ${failed.join(', ')}`);
@@ -405,21 +436,54 @@ export class WebhookDispatcher {
     event: WebhookEvent,
     intent: RvnIntent,
     extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging'] } = {},
-  ): Promise<{ delivered: string[]; failed: string[] }> {
+  ): Promise<{
+    delivered: string[];
+    failed: string[];
+    failures: Array<{ endpoint: string; payload: WebhookPayload; attempts: number; error: string }>;
+  }> {
     const targets = this.endpointsFor(event);
-    if (targets.length === 0) return { delivered: [], failed: [] };
-    const body = JSON.stringify(buildWebhookPayload(event, intent, extra));
+    if (targets.length === 0) return { delivered: [], failed: [], failures: [] };
+    const payload = buildWebhookPayload(event, intent, extra);
+    const body = JSON.stringify(payload);
     const delivered: string[] = [];
     const failed: string[] = [];
+    const failures: Array<{ endpoint: string; payload: WebhookPayload; attempts: number; error: string }> = [];
     for (const config of targets) {
-      try {
-        if (await this.attemptEndpoint(config, body, event)) delivered.push(config.url);
-        else failed.push(config.url);
-      } catch {
+      const result = await this.attemptEndpoint(config, body, event);
+      if (result.ok) {
+        delivered.push(config.url);
+      } else {
         failed.push(config.url);
+        failures.push({
+          endpoint: config.url,
+          payload,
+          attempts: result.attempts,
+          error: result.error ?? 'endpoint did not accept the event after retries',
+        });
       }
     }
-    return { delivered, failed };
+    return { delivered, failed, failures };
+  }
+
+  /**
+   * Re-send a stored dead-letter payload to its endpoint (v0.58.0). The
+   * payload is sent as recorded — same event, same atMs, same intent
+   * facts — with an `x-rvn-replay: 1` header so a receiver can tell a
+   * replay from the original attempt. When the endpoint is still
+   * configured its current secret and retry options apply (so a rotated
+   * secret signs the replay); an endpoint that is no longer configured
+   * is still replayed to, unsigned, because the operator explicitly
+   * asked for the recovery. Never throws: the outcome is reported.
+   */
+  async replay(
+    endpoint: string,
+    payload: WebhookPayload,
+  ): Promise<{ ok: boolean; attempts: number; error?: string }> {
+    const config = this.configs.find((c) => c.url === endpoint) ?? { url: endpoint };
+    const result = await this.attemptEndpoint(config, JSON.stringify(payload), payload.event, {
+      'x-rvn-replay': '1',
+    });
+    return { ok: result.ok, attempts: result.attempts, ...(result.error ? { error: result.error } : {}) };
   }
 }
 

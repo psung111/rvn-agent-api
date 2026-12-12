@@ -29,6 +29,7 @@
     "test:archive": "tsx demo/archive-test.ts",
     "test:auth": "tsx demo/auth-test.ts",
     "test:cli": "tsx demo/cli-test.ts",
+    "test:dead-letters": "tsx demo/dead-letter-test.ts",
     "test:docs": "tsx demo/docs-test.ts",
     "test:freeze": "tsx demo/freeze-test.ts",
     "test:funding": "tsx demo/funding-test.ts",
@@ -68,5 +69,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.57.0"
+  "version": "0.58.0"
 }

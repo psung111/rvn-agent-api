@@ -15,13 +15,16 @@
  * append/verify, hash-chain tamper detection, the rate-limit bucket
  * seam (set/get/all round-trip), the API-key seam (issue/getByHash/
  * list/revoke round-trip, hashes only), and the per-agent wallet
- * address seam (v0.41.0: set/get round-trip, per-agent isolation).
+ * address seam (v0.41.0: set/get round-trip, per-agent isolation), and
+ * the webhook dead-letter seam (v0.58.0: add/list/pending/markReplay).
  */
 import { Pool } from 'pg';
 import { verifyChain, type AuditEntry } from '../src/audit.js';
 import { generateApiKey, hashApiKey, verifyApiKey } from '../src/auth/keys.js';
 import { defaultPolicy, newPolicyVersion, type Decision, type RvnIntent, type RvnPolicy } from '../src/policy/index.js';
 import { MemoryStore, PostgresStore, storeFromEnv, type Store } from '../src/store/index.js';
+import { newDeadLetter } from '../src/webhooks/dead-letter.js';
+import { buildWebhookPayload } from '../src/webhooks/dispatcher.js';
 
 let failures = 0;
 function check(name: string, cond: boolean, detail?: unknown) {
@@ -272,6 +275,35 @@ async function runSuite(label: string, store: Store) {
     (await store.wallets.get(`${label}-wallet-agent-2`)) === 'mtest1wallet000003xxxxxxxxxxxx' &&
     (await store.wallets.get(`${label}-wallet-agent`)) === 'mtest1wallet000002xxxxxxxxxxxx');
 
+  // Webhook dead letters (v0.58.0): persist, list, replay bookkeeping.
+  const dlPayload = buildWebhookPayload('intent.executed', makeIntent(`${label}-dl-intent`), { txid: 'tx-dl' }, 5000);
+  const dlA = newDeadLetter({ endpoint: 'http://127.0.0.1:9/hook', payload: dlPayload, attempts: 2, error: 'endpoint answered HTTP 500' }, 5000);
+  const dlB = newDeadLetter({ endpoint: 'http://127.0.0.1:9/hook', payload: dlPayload, attempts: 2, error: 'endpoint answered HTTP 500' }, 6000);
+  await store.deadLetters.add(dlA);
+  await store.deadLetters.add(dlB);
+  check('dead letters count as pending', (await store.deadLetters.countPending()) === 2);
+  const dlFetched = await store.deadLetters.get(dlA.id);
+  check('dead letter get round-trips payload and attempts',
+    dlFetched?.payload.txid === 'tx-dl' && dlFetched?.attempts === 2 &&
+      dlFetched?.endpoint === 'http://127.0.0.1:9/hook' && dlFetched?.replayCount === 0, dlFetched);
+  check('dead letter list is newest first',
+    (await store.deadLetters.list())[0]?.id === dlB.id);
+  check('dead letter pending is oldest first',
+    (await store.deadLetters.pending())[0]?.id === dlA.id);
+  const dlFailed = await store.deadLetters.markReplay(dlA.id, { atMs: 7000, attempts: 2, ok: false, error: 'endpoint answered HTTP 502' });
+  check('failed replay accumulates attempts, stays pending',
+    dlFailed?.attempts === 4 && dlFailed?.replayCount === 1 &&
+      dlFailed?.lastError === 'endpoint answered HTTP 502' && dlFailed?.resolvedAtMs === undefined, dlFailed);
+  const dlOk = await store.deadLetters.markReplay(dlA.id, { atMs: 8000, attempts: 1, ok: true });
+  check('successful replay resolves the letter',
+    dlOk?.resolvedAtMs === 8000 && dlOk?.attempts === 5, dlOk);
+  check('resolved letter leaves pending, stays in includeResolved list',
+    (await store.deadLetters.countPending()) === 1 &&
+      (await store.deadLetters.list({ includeResolved: true })).length === 2);
+  check('dead letter unknown id is undefined',
+    (await store.deadLetters.get('no-such-letter')) === undefined &&
+      (await store.deadLetters.markReplay('no-such-letter', { atMs: 1, attempts: 1, ok: true })) === undefined);
+
   await store.close();
 }
 
@@ -291,7 +323,7 @@ async function main() {
       // Wipe the non-policy tables so the suite is isolated from earlier
       // runs (policies keep the seeded default the suite asserts on).
       const admin = new Pool({ connectionString: pgUrl });
-      await admin.query('TRUNCATE intents, decisions, audit_entries, ledger_spend, ratelimit_buckets, api_keys, agent_wallets');
+      await admin.query('TRUNCATE intents, decisions, audit_entries, ledger_spend, ratelimit_buckets, api_keys, agent_wallets, webhook_dead_letters');
       await admin.end();
       await runSuite('postgres', pgStore);
     } catch (err) {

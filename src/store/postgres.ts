@@ -6,7 +6,8 @@ import type { PolicyVersion } from '../policy/history.js';
 import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from '../policy/index.js';
 import { applyMigrations, loadMigrations, type Migration } from './migrations.js';
 import { auditPartitionDdl, auditPartitionFor } from './partitions.js';
-import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore } from './types.js';
+import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
+import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
 
 function rowToEntry(r: {
   seq: string | number; prev_hash: string; hash: string; at_ms: string | number;
@@ -353,6 +354,89 @@ class PostgresWalletStore implements WalletStore {
   }
 }
 
+function rowToDeadLetter(r: {
+  id: string; event: string; endpoint: string; payload: WebhookDeadLetter['payload'];
+  attempts: string | number; last_error: string;
+  created_at_ms: string | number; updated_at_ms: string | number;
+  replay_count: string | number;
+  last_replay_at_ms: string | number | null; resolved_at_ms: string | number | null;
+}): WebhookDeadLetter {
+  return {
+    id: r.id,
+    event: r.event as WebhookDeadLetter['event'],
+    endpoint: r.endpoint,
+    payload: r.payload,
+    attempts: Number(r.attempts),
+    lastError: r.last_error,
+    createdAtMs: Number(r.created_at_ms),
+    updatedAtMs: Number(r.updated_at_ms),
+    replayCount: Number(r.replay_count),
+    ...(r.last_replay_at_ms === null ? {} : { lastReplayAtMs: Number(r.last_replay_at_ms) }),
+    ...(r.resolved_at_ms === null ? {} : { resolvedAtMs: Number(r.resolved_at_ms) }),
+  };
+}
+
+class PostgresWebhookDeadLetterStore implements WebhookDeadLetterStore {
+  constructor(private pool: Pool) {}
+  async add(letter: WebhookDeadLetter): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO webhook_dead_letters
+         (id, event, endpoint, payload, attempts, last_error, created_at_ms, updated_at_ms,
+          replay_count, last_replay_at_ms, resolved_at_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        letter.id, letter.event, letter.endpoint, JSON.stringify(letter.payload),
+        letter.attempts, letter.lastError, letter.createdAtMs, letter.updatedAtMs,
+        letter.replayCount, letter.lastReplayAtMs ?? null, letter.resolvedAtMs ?? null,
+      ],
+    );
+  }
+  async get(id: string): Promise<WebhookDeadLetter | undefined> {
+    const { rows } = await this.pool.query('SELECT * FROM webhook_dead_letters WHERE id = $1', [id]);
+    return rows[0] ? rowToDeadLetter(rows[0]) : undefined;
+  }
+  async list(options: { limit?: number; includeResolved?: boolean } = {}): Promise<WebhookDeadLetter[]> {
+    const n = Math.min(Math.max(options.limit ?? 50, 1), 500);
+    const { rows } = options.includeResolved
+      ? await this.pool.query(
+          'SELECT * FROM webhook_dead_letters ORDER BY created_at_ms DESC, id DESC LIMIT $1', [n])
+      : await this.pool.query(
+          `SELECT * FROM webhook_dead_letters WHERE resolved_at_ms IS NULL
+           ORDER BY created_at_ms DESC, id DESC LIMIT $1`, [n]);
+    return rows.map(rowToDeadLetter);
+  }
+  async pending(limit = 50): Promise<WebhookDeadLetter[]> {
+    const n = Math.min(Math.max(limit, 1), 500);
+    const { rows } = await this.pool.query(
+      `SELECT * FROM webhook_dead_letters WHERE resolved_at_ms IS NULL
+       ORDER BY created_at_ms ASC, id ASC LIMIT $1`, [n]);
+    return rows.map(rowToDeadLetter);
+  }
+  async countPending(): Promise<number> {
+    const { rows } = await this.pool.query(
+      'SELECT COUNT(*)::int AS n FROM webhook_dead_letters WHERE resolved_at_ms IS NULL');
+    return Number(rows[0].n);
+  }
+  async markReplay(
+    id: string,
+    outcome: { atMs: number; attempts: number; ok: boolean; error?: string },
+  ): Promise<WebhookDeadLetter | undefined> {
+    const { rows } = await this.pool.query(
+      `UPDATE webhook_dead_letters SET
+         attempts = attempts + $2,
+         replay_count = replay_count + 1,
+         last_replay_at_ms = $3,
+         updated_at_ms = $3,
+         resolved_at_ms = CASE WHEN $4 THEN $3 ELSE resolved_at_ms END,
+         last_error = CASE WHEN $4 THEN last_error ELSE COALESCE($5, last_error) END
+       WHERE id = $1
+       RETURNING *`,
+      [id, outcome.attempts, outcome.atMs, outcome.ok, outcome.error ?? null],
+    );
+    return rows[0] ? rowToDeadLetter(rows[0]) : undefined;
+  }
+}
+
 class PostgresLedger implements IssueLedger {
   constructor(private pool: Pool) {}
   async recordIssue(agentId: string, qtyBaseUnits: bigint, atMs: number): Promise<void> {
@@ -383,6 +467,7 @@ export class PostgresStore implements Store {
   readonly ratelimits: RateLimitStore;
   readonly apikeys: ApiKeyStore;
   readonly wallets: WalletStore;
+  readonly deadLetters: WebhookDeadLetterStore;
 
   private constructor(private pool: Pool, appliedMigrations: readonly string[]) {
     this.appliedMigrations = appliedMigrations;
@@ -393,6 +478,7 @@ export class PostgresStore implements Store {
     this.ratelimits = new PostgresRateLimitStore(pool);
     this.apikeys = new PostgresApiKeyStore(pool);
     this.wallets = new PostgresWalletStore(pool);
+    this.deadLetters = new PostgresWebhookDeadLetterStore(pool);
   }
 
   /**

@@ -629,6 +629,40 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def list_dead_letters(limit: int = 50, include_resolved: bool = False) -> str:
+        """List webhook dead letters (v0.58.0): deliveries that exhausted
+        their retries, persisted with their exact payload so a missed
+        decision or execution event can be replayed once the endpoint
+        recovers. Pending newest first, with attempts, last error, and
+        replay count. Read-only."""
+        try:
+            return _dump(client.list_dead_letters(limit, include_resolved))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
+    def replay_dead_letter(dead_letter_id: str) -> str:
+        """Replay one webhook dead letter (v0.58.0): re-send its stored
+        payload to its endpoint. A landed replay resolves the letter; an
+        endpoint that still refuses returns an error object and the
+        letter stays pending."""
+        try:
+            return _dump(client.replay_dead_letter(dead_letter_id))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
+    def replay_dead_letters(limit: int = 50) -> str:
+        """Replay all pending webhook dead letters, oldest first
+        (v0.58.0), so a recovered endpoint catches up in event order.
+        At most limit letters per call; moreMayRemain says to call
+        again. Per-letter results either way."""
+        try:
+            return _dump(client.replay_dead_letters(limit))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def create_wallet() -> str:
         """Provision a fresh Ravencoin address for the calling agent."""
         try:
@@ -673,5 +707,8 @@ def build_tools(client: RvnApiClient) -> list:
         get_docs,
         get_audit,
         archive_audit,
+        list_dead_letters,
+        replay_dead_letter,
+        replay_dead_letters,
         create_wallet,
     ]

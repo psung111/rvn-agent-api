@@ -63,6 +63,11 @@
  *       transfer of a restricted asset to an untagged address errors
  *       with DESTINATION_MISSING_QUALIFIER_TAG + tagCheck, the tagged
  *       destination executes, simulate reports the same verdict
+ *   37. webhook dead letters via MCP (v0.58.0): list_dead_letters shape,
+ *       replay of an unknown id errors, replay_dead_letters no-op when
+ *       nothing is pending (the smoke API has no webhook configured, so
+ *       no letters exist — the recovery flow itself is in
+ *       demo/dead-letter-test.ts)
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -504,7 +509,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.57.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.58.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -516,7 +521,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.57.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.58.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -850,6 +855,21 @@ async function main(): Promise<void> {
   });
   check('simulate_intent restricted transfer to untagged DENYs with tagCheck',
     !rtSim.ok && rtSim.body.decision?.kind === 'DENY' && rtSim.body.tagCheck?.satisfied === false, rtSim.body);
+
+  // 37. webhook dead letters via MCP (v0.58.0) — no webhook is configured
+  // on the smoke API, so the list is empty and batch replay is a no-op;
+  // the down-receiver recovery flow is covered by demo/dead-letter-test.ts.
+  const dlList = await toolCall('list_dead_letters', {});
+  check('list_dead_letters via MCP reports the pending shape',
+    dlList.ok && Array.isArray(dlList.body.deadLetters) && typeof dlList.body.pending === 'number',
+    dlList.body);
+  const dlUnknown = await toolCall('replay_dead_letter', { id: 'no-such-letter' });
+  check('replay_dead_letter of an unknown id surfaces an error',
+    !dlUnknown.ok && dlUnknown.body.httpStatus === 404, dlUnknown.body);
+  const dlBatch = await toolCall('replay_dead_letters', {});
+  check('replay_dead_letters via MCP reports attempted/delivered/failed',
+    dlBatch.ok && typeof dlBatch.body.attempted === 'number' &&
+      dlBatch.body.delivered + dlBatch.body.failed === dlBatch.body.attempted, dlBatch.body);
 
   child.kill();
   shuttingDown = true;

@@ -77,6 +77,9 @@ verifies clean.
 | POST | `/v1/telegram/webhook` | Telegram Approve/Deny button callbacks (its own secret check, no API key) |
 | GET | `/v1/audit` | hash-chained audit trail (`chainValid`) |
 | POST | `/v1/audit/archive` | archive entries older than `beforeMs` (epoch ms; omitted = retention policy, `RVN_AUDIT_RETENTION_DAYS`, default 90 days) to a JSON file with a chain-verification proof, then prune them from the live chain (newest entry always kept as the anchor) |
+| GET | `/v1/webhooks/dead-letters` | webhook deliveries that exhausted retries, persisted with their exact payload for replay (pending newest first; `?includeResolved=true` also shows recovered letters; read-only) |
+| POST | `/v1/webhooks/dead-letters/replay` | replay all pending dead letters, oldest first (body: optional `limit`, default 50, max 200; per-letter results) |
+| POST | `/v1/webhooks/dead-letters/:id/replay` | replay one dead letter (404 unknown, 409 already resolved, 502 while the endpoint still refuses) |
 | GET | `/v1/policies/:agentId` | fetch an agent's policy |
 | PUT | `/v1/policies/:agentId` | replace an agent's policy (the superseded policy is kept in history) |
 | GET | `/v1/policies/presets` | list the policy presets (conservative / balanced / permissive) |
@@ -602,6 +605,24 @@ Delivery failures are audited as `WEBHOOK_DELIVERY_FAILED` and never
 fail the request that produced the event; unset the URL and webhooks
 stay disabled. `/v1/health` reports `webhooks.configured`. Verify with
 `pnpm test:webhooks`, which drives the real API against a stub receiver.
+
+Dead-letter replay (v0.58.0): a delivery that exhausts its retries is
+persisted as a dead letter — endpoint, exact payload, attempt count,
+last error — instead of vanishing, so a missed decision or execution
+event can be recovered once the endpoint is back.
+`GET /v1/webhooks/dead-letters` lists pending letters (newest first;
+`?includeResolved=true` also shows recovered ones), and
+`POST /v1/webhooks/dead-letters/:id/replay` re-sends one stored payload
+unchanged (same `atMs`, an `x-rvn-replay: 1` header, signed with the
+endpoint's current secret when it is still configured);
+`POST /v1/webhooks/dead-letters/replay` drains the pending queue
+oldest-first. A landed replay resolves the letter (replaying it again
+409s — that would duplicate the event); a still-refused replay 502s and
+stays pending with its attempts and last error updated. Replays are
+audited like any delivery (`replay: true`), `/v1/health` reports
+`webhooks.deadLetters` (the pending count), and under auth a per-agent
+key sees and replays only its own agent's letters. Verify with
+`pnpm test:dead-letters`.
 
 ## Going live (testnet)
 

@@ -2,6 +2,7 @@ import type { ApiKeyRecord } from '../auth/keys.js';
 import type { AuditEntry, AuditKind } from '../audit.js';
 import type { PolicyVersion } from '../policy/history.js';
 import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from '../policy/index.js';
+import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
 
 /** Policy documents keyed by agent id ('*' is the default). */
 export interface PolicyStore {
@@ -124,6 +125,31 @@ export interface WalletStore {
 }
 
 /**
+ * Persisted webhook dead letters (v0.58.0): deliveries that exhausted
+ * their retries, kept so they can be replayed once the endpoint
+ * recovers. A letter is pending until a replay lands (`resolvedAtMs`
+ * set); resolved letters stay listed on request so an operator can
+ * confirm the recovery. `markReplay` folds one replay outcome into the
+ * record — attempts accumulate, replayCount/lastReplayAtMs move, a
+ * success resolves, a failure updates lastError — and returns the
+ * updated record, or undefined for an unknown id.
+ */
+export interface WebhookDeadLetterStore {
+  add(letter: WebhookDeadLetter): Promise<void>;
+  get(id: string): Promise<WebhookDeadLetter | undefined>;
+  /** Newest first; pending only unless includeResolved. */
+  list(options?: { limit?: number; includeResolved?: boolean }): Promise<WebhookDeadLetter[]>;
+  /** Pending letters, oldest first (the replay-all order). */
+  pending(limit?: number): Promise<WebhookDeadLetter[]>;
+  /** How many letters are still pending. */
+  countPending(): Promise<number>;
+  markReplay(
+    id: string,
+    outcome: { atMs: number; attempts: number; ok: boolean; error?: string },
+  ): Promise<WebhookDeadLetter | undefined>;
+}
+
+/**
  * All durable state behind one seam. The server only talks to this interface;
  * `kind` tells operators which backend is actually serving (also on /v1/health).
  */
@@ -142,5 +168,6 @@ export interface Store {
   readonly ratelimits: RateLimitStore;
   readonly apikeys: ApiKeyStore;
   readonly wallets: WalletStore;
+  readonly deadLetters: WebhookDeadLetterStore;
   close(): Promise<void>;
 }

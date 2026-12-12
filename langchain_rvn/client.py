@@ -664,6 +664,37 @@ class RvnApiClient:
         body: Optional[dict[str, Any]] = {"beforeMs": before_ms} if before_ms is not None else None
         return self._call("POST", "/v1/audit/archive", body)
 
+    # -- webhook dead letters -------------------------------------------
+
+    def list_dead_letters(
+        self, limit: int = 50, include_resolved: bool = False
+    ) -> dict[str, Any]:
+        """List webhook dead letters (v0.58.0): deliveries that exhausted
+        their retries, persisted with their exact payload for replay.
+        Pending newest first; include_resolved also shows letters a
+        replay already landed. Read-only."""
+        query = {"limit": str(limit)}
+        if include_resolved:
+            query["includeResolved"] = "true"
+        return self._call("GET", "/v1/webhooks/dead-letters", query=query)
+
+    def replay_dead_letter(self, dead_letter_id: str) -> dict[str, Any]:
+        """Replay one dead letter (v0.58.0): re-send its stored payload to
+        its endpoint. Raises RvnApiError with status 502 when the endpoint
+        still refuses (the letter stays pending), 409 when already
+        resolved, 404 for an unknown id."""
+        return self._call(
+            "POST",
+            f"/v1/webhooks/dead-letters/{urllib.parse.quote(dead_letter_id)}/replay",
+            {},
+        )
+
+    def replay_dead_letters(self, limit: int = 50) -> dict[str, Any]:
+        """Replay all pending dead letters, oldest first (v0.58.0), at
+        most ``limit`` per call. Per-letter results either way — a
+        still-down endpoint is reported, not raised."""
+        return self._call("POST", "/v1/webhooks/dead-letters/replay", {"limit": limit})
+
 
 def _parse(payload: str) -> dict[str, Any]:
     parsed = json.loads(payload) if payload else {}

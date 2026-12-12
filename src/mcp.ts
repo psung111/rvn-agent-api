@@ -35,6 +35,9 @@
  *   - check_tag -> GET /v1/assets/check-tag
  *   - list_addresses_for_tag -> GET /v1/assets/addresses-for-tag
  *   - archive_audit    -> POST /v1/audit/archive
+ *   - list_dead_letters -> GET /v1/webhooks/dead-letters
+ *   - replay_dead_letter -> POST /v1/webhooks/dead-letters/:id/replay
+ *   - replay_dead_letters -> POST /v1/webhooks/dead-letters/replay
  *   - get_openapi      -> GET  /v1/openapi.json (the machine-readable contract)
  *   - get_docs         -> GET  /v1/docs (the human-readable docs page, HTML)
  *
@@ -734,6 +737,52 @@ const TOOLS: ToolDef[] = [
       },
     },
   },
+  {
+    name: 'list_dead_letters',
+    description:
+      'List webhook dead letters (GET /v1/webhooks/dead-letters, v0.58.0): deliveries that ' +
+      'exhausted their retries, persisted with their exact payload so a missed decision or ' +
+      'execution event can be replayed once the endpoint recovers. Pending letters newest ' +
+      'first, with attempts, last error, and replay count; includeResolved also shows letters ' +
+      'a replay already landed. Read-only — listing writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Max letters to return (default 50, max 500)' },
+        includeResolved: { type: 'boolean', description: 'Also list letters a replay already landed (default false)' },
+      },
+    },
+  },
+  {
+    name: 'replay_dead_letter',
+    description:
+      'Replay one webhook dead letter (POST /v1/webhooks/dead-letters/:id/replay, v0.58.0): ' +
+      're-send its stored payload to its endpoint, signed with the endpoint\'s current secret ' +
+      'when still configured. A landed replay resolves the letter; an endpoint that still ' +
+      'refuses answers an error with the updated letter, still pending. Already-resolved ' +
+      'letters refuse (replaying would duplicate the event).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Dead-letter id from list_dead_letters' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'replay_dead_letters',
+    description:
+      'Replay all pending webhook dead letters, oldest first (POST ' +
+      '/v1/webhooks/dead-letters/replay, v0.58.0), so a recovered endpoint catches up in event ' +
+      'order. At most `limit` letters per call (default 50, max 200); moreMayRemain says to ' +
+      'call again. Successes resolve, failures stay pending — per-letter results either way.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Max letters to replay in this call (default 50, max 200)' },
+      },
+    },
+  },
 ];
 
 interface ToolResult {
@@ -1126,6 +1175,31 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       });
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
     }
+    case 'list_dead_letters': {
+      const params = new URLSearchParams();
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit));
+      if (args.includeResolved === true) params.set('includeResolved', 'true');
+      const qs = params.toString();
+      const { status, body } = await api(`/v1/webhooks/dead-letters${qs ? `?${qs}` : ''}`);
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
+    case 'replay_dead_letter': {
+      if (typeof args.id !== 'string' || !args.id) {
+        return textResult({ error: 'replay_dead_letter needs a dead-letter id' }, true);
+      }
+      const { status, body } = await api(`/v1/webhooks/dead-letters/${encodeURIComponent(args.id)}/replay`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
+    case 'replay_dead_letters': {
+      const { status, body } = await api('/v1/webhooks/dead-letters/replay', {
+        method: 'POST',
+        body: JSON.stringify({ ...(typeof args.limit === 'number' ? { limit: args.limit } : {}) }),
+      });
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
     default:
       return textResult({ error: `unknown tool: ${name}` }, true);
   }
@@ -1162,7 +1236,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.57.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.58.0' },
       });
     }
     case 'notifications/initialized':

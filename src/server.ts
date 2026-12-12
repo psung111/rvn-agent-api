@@ -77,6 +77,7 @@ import {
 } from './approvals/hold-aging.js';
 import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
 import { webhookDispatcherFromEnv, type WebhookEvent } from './webhooks/dispatcher.js';
+import { newDeadLetter, type WebhookDeadLetter } from './webhooks/dead-letter.js';
 import { parseCallbackData, formatResolvedMessage, formatHoldExpiredMessage, type CallbackAction } from './approvals/callbacks.js';
 import { TelegramApi } from './approvals/telegram-api.js';
 import { MockRvnNode } from './rvn/mock.js';
@@ -462,7 +463,12 @@ async function main() {
    * — WEBHOOK_DELIVERY / WEBHOOK_DELIVERY_FAILED with the endpoint URL —
    * so GET /v1/metrics can report deliveries by endpoint. A delivery
    * failure is audited, never thrown into the request that produced the
-   * event, mirroring approval notifications.
+   * event, mirroring approval notifications. Since v0.58.0 a failure is
+   * also persisted as a dead letter (endpoint + exact payload + attempts
+   * + last error) before the audit entry names its id, so the missed
+   * event can be replayed once the endpoint recovers; a failed persist
+   * is logged and the audit entry still lands without an id — the event
+   * is lost only if the store itself is down.
    */
   const deliverWebhook = async (
     event: WebhookEvent,
@@ -470,18 +476,65 @@ async function main() {
     extra: { decision?: Decision; txid?: string; error?: string; holdAging?: HoldAgingInfo } = {},
   ): Promise<void> => {
     if (!webhookDispatcher.enabled) return;
-    const { delivered, failed } = await webhookDispatcher.deliverDetailed(event, intent, extra);
+    const { delivered, failures } = await webhookDispatcher.deliverDetailed(event, intent, extra);
     for (const endpoint of delivered) {
       await store.audit.append('WEBHOOK_DELIVERY', intent.id, intent.agentId, { event, endpoint });
     }
-    for (const endpoint of failed) {
-      app.log.error({ intentId: intent.id, event, endpoint }, 'webhook delivery failed');
+    for (const failure of failures) {
+      app.log.error({ intentId: intent.id, event, endpoint: failure.endpoint }, 'webhook delivery failed');
+      let deadLetterId: string | undefined;
+      try {
+        const letter = newDeadLetter(failure);
+        await store.deadLetters.add(letter);
+        deadLetterId = letter.id;
+      } catch (err) {
+        app.log.error({ err, intentId: intent.id, event, endpoint: failure.endpoint },
+          'webhook dead-letter persist failed — the missed event cannot be replayed');
+      }
       await store.audit.append('WEBHOOK_DELIVERY_FAILED', intent.id, intent.agentId, {
         event,
-        endpoint,
-        error: 'endpoint did not accept the event after retries',
+        endpoint: failure.endpoint,
+        error: failure.error,
+        attempts: failure.attempts,
+        ...(deadLetterId ? { deadLetterId } : {}),
       });
     }
+  };
+
+  /**
+   * Replay one dead letter (v0.58.0): re-send its stored payload to its
+   * endpoint through the dispatcher (current secret/retry config when
+   * the endpoint is still configured), fold the outcome into the record,
+   * and audit it like any delivery — WEBHOOK_DELIVERY /
+   * WEBHOOK_DELIVERY_FAILED with `replay: true` and the letter id, so
+   * metrics count the recovery. A failed replay stays pending with its
+   * attempt count and last error updated; nothing here re-runs the
+   * intent that produced the event.
+   */
+  const replayDeadLetter = async (
+    letter: WebhookDeadLetter,
+  ): Promise<{ ok: boolean; attempts: number; error?: string; letter: WebhookDeadLetter }> => {
+    const outcome = await webhookDispatcher.replay(letter.endpoint, letter.payload);
+    const updated = (await store.deadLetters.markReplay(letter.id, {
+      atMs: Date.now(),
+      attempts: outcome.attempts,
+      ok: outcome.ok,
+      error: outcome.error,
+    })) ?? letter;
+    await store.audit.append(
+      outcome.ok ? 'WEBHOOK_DELIVERY' : 'WEBHOOK_DELIVERY_FAILED',
+      letter.payload.intentId,
+      letter.payload.agentId,
+      {
+        event: letter.event,
+        endpoint: letter.endpoint,
+        replay: true,
+        deadLetterId: letter.id,
+        attempts: outcome.attempts,
+        ...(outcome.ok ? {} : { error: outcome.error ?? 'endpoint did not accept the replay after retries' }),
+      },
+    );
+    return { ...outcome, letter: updated };
   };
 
   /**
@@ -1072,6 +1125,13 @@ async function main() {
     } catch {
       liveKeys = undefined;
     }
+    // Pending dead letters (v0.58.0), best-effort like the key count.
+    let pendingDeadLetters: number | undefined;
+    try {
+      pendingDeadLetters = await store.deadLetters.countPending();
+    } catch {
+      pendingDeadLetters = undefined;
+    }
     return {
       ok: true,
       mock: MOCK,
@@ -1118,6 +1178,8 @@ async function main() {
         configured: webhookDispatcher.enabled,
         endpoints: webhookDispatcher.endpointCount,
         retry: webhookDispatcher.retryOptions,
+        // Deliveries that exhausted retries and await replay (v0.58.0).
+        deadLetters: pendingDeadLetters,
       },
       // IPFS metadata verification (v0.53.0): whether issue intents'
       // ipfs hashes are verified against a gateway at submit/simulate
@@ -2395,6 +2457,105 @@ async function main() {
       moreMayRemain,
       cutoffMs,
     };
+  });
+
+  /**
+   * Webhook dead letters (v0.58.0): deliveries that exhausted their
+   * retries, persisted with their exact payload so a missed decision or
+   * execution event can be recovered once the endpoint is back. The list
+   * is pending letters newest first (`?includeResolved=true` also shows
+   * letters a replay already landed, `?limit=` caps the rows, default
+   * 50, max 500). Under auth a per-agent key sees and replays only its
+   * own agent's letters; the operator sees all. Read-only: listing
+   * writes nothing.
+   */
+  app.get('/v1/webhooks/dead-letters', async (req) => {
+    const q = req.query as { limit?: string; includeResolved?: string };
+    const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 500);
+    const includeResolved = q.includeResolved === 'true';
+    const identity = authOf(req);
+    const letters = await store.deadLetters.list({ limit, includeResolved });
+    const visible = identity.operator
+      ? letters
+      : letters.filter((l) => l.payload.agentId === identity.agentId);
+    return { deadLetters: visible, pending: await store.deadLetters.countPending() };
+  });
+
+  /**
+   * Replay every pending dead letter, oldest first (v0.58.0), so an
+   * endpoint that just recovered catches up in event order. Body:
+   * { limit? } — at most that many letters (default 50, max 200);
+   * `moreMayRemain` says to call again. Each letter is re-sent with its
+   * stored payload; successes resolve, failures stay pending with
+   * updated attempts/lastError. Always 200 with per-letter results —
+   * a still-down endpoint is reported, not an API error. Registered
+   * before the :id route so 'replay' never resolves as a letter id.
+   */
+  app.post('/v1/webhooks/dead-letters/replay', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const limit = Math.min(Math.max(Number(b.limit) || 50, 1), 200);
+    const identity = authOf(req);
+    const pending = await store.deadLetters.pending(500);
+    const mine = identity.operator
+      ? pending
+      : pending.filter((l) => l.payload.agentId === identity.agentId);
+    const batch = mine.slice(0, limit);
+    const results: Array<{ id: string; event: string; endpoint: string; ok: boolean; attempts: number; error?: string }> = [];
+    for (const letter of batch) {
+      const outcome = await replayDeadLetter(letter);
+      results.push({
+        id: letter.id,
+        event: letter.event,
+        endpoint: letter.endpoint,
+        ok: outcome.ok,
+        attempts: outcome.attempts,
+        ...(outcome.ok ? {} : { error: outcome.error }),
+      });
+    }
+    return {
+      attempted: results.length,
+      delivered: results.filter((r) => r.ok).length,
+      failed: results.filter((r) => !r.ok).length,
+      moreMayRemain: mine.length > batch.length,
+      pending: await store.deadLetters.countPending(),
+      results,
+    };
+  });
+
+  /**
+   * Replay one dead letter (v0.58.0): re-send its stored payload to its
+   * endpoint. Unknown id -> 404; an already-resolved letter -> 409 (it
+   * landed — replaying again would duplicate the event); another
+   * agent's letter under a per-agent key -> 403. A replay the endpoint
+   * still refuses answers 502 with the updated letter (attempts and
+   * lastError moved, still pending); a landed replay answers 200 with
+   * the resolved letter.
+   */
+  app.post('/v1/webhooks/dead-letters/:id/replay', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const letter = await store.deadLetters.get(id);
+    if (!letter) return reply.code(404).send({ error: 'unknown dead letter' });
+    const identity = authOf(req);
+    if (!identity.operator && letter.payload.agentId !== identity.agentId) {
+      const error = `API key is issued for agent '${identity.agentId}' and cannot replay another agent's dead letter`;
+      await store.audit
+        .append('AUTH_FAILED', 'auth', identity.agentId, { reason: 'agent_mismatch', deadLetterId: id })
+        .catch((err) => app.log.warn({ err }, 'auth failure audit failed'));
+      return reply.code(403).send({ error });
+    }
+    if (letter.resolvedAtMs !== undefined) {
+      return reply.code(409).send({ error: 'dead letter already resolved — the event landed', deadLetter: letter });
+    }
+    const outcome = await replayDeadLetter(letter);
+    if (!outcome.ok) {
+      return reply.code(502).send({
+        error: `endpoint still did not accept the event: ${outcome.error ?? 'delivery failed after retries'}`,
+        delivered: false,
+        attempts: outcome.attempts,
+        deadLetter: outcome.letter,
+      });
+    }
+    return { delivered: true, attempts: outcome.attempts, deadLetter: outcome.letter };
   });
 
   // Static route first: Fastify matches it ahead of /v1/policies/:agentId,

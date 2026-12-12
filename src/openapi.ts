@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.57.0',
+    version: '0.58.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1493,6 +1493,140 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/webhooks/dead-letters': {
+      get: {
+        tags: ['Observability'],
+        summary: 'List webhook dead letters',
+        description:
+          'Webhook deliveries that exhausted their retries (v0.58.0), persisted with their exact ' +
+          'payload so a missed decision or execution event can be replayed once the endpoint ' +
+          'recovers. Pending letters newest first; `includeResolved=true` also shows letters a ' +
+          'replay already landed. Under auth a per-agent key sees only its own agent\'s letters; ' +
+          'the operator sees all. Read-only — listing writes nothing.',
+        parameters: [
+          { name: 'limit', in: 'query', required: false, description: 'Max letters to return (default 50, max 500).', schema: { type: 'integer', minimum: 1, maximum: 500, default: 50 } },
+          { name: 'includeResolved', in: 'query', required: false, description: 'Also list letters a replay already landed.', schema: { type: 'boolean', default: false } },
+        ],
+        responses: {
+          '200': {
+            description: 'Dead letters plus the pending count.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['deadLetters', 'pending'],
+                  properties: {
+                    deadLetters: { type: 'array', items: { $ref: '#/components/schemas/WebhookDeadLetter' } },
+                    pending: { type: 'integer', description: 'Letters still awaiting a successful replay.' },
+                  },
+                },
+              },
+            },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+    '/v1/webhooks/dead-letters/replay': {
+      post: {
+        tags: ['Observability'],
+        summary: 'Replay all pending webhook dead letters',
+        description:
+          'Re-sends every pending dead letter, oldest first, so a recovered endpoint catches up ' +
+          'in event order (v0.58.0). At most `limit` letters per call (default 50, max 200); ' +
+          '`moreMayRemain` says to call again. Successes resolve; failures stay pending with ' +
+          'updated attempts/lastError. Always 200 with per-letter results — a still-down ' +
+          'endpoint is reported, not an API error. Under auth a per-agent key replays only its ' +
+          'own agent\'s letters.',
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  limit: { type: 'integer', minimum: 1, maximum: 200, default: 50, description: 'Max letters to replay in this call.' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Per-letter replay results.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['attempted', 'delivered', 'failed', 'moreMayRemain', 'pending', 'results'],
+                  properties: {
+                    attempted: { type: 'integer' },
+                    delivered: { type: 'integer' },
+                    failed: { type: 'integer' },
+                    moreMayRemain: { type: 'boolean' },
+                    pending: { type: 'integer' },
+                    results: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['id', 'event', 'endpoint', 'ok', 'attempts'],
+                        properties: {
+                          id: { type: 'string' },
+                          event: { type: 'string' },
+                          endpoint: { type: 'string' },
+                          ok: { type: 'boolean' },
+                          attempts: { type: 'integer', description: 'Send attempts this replay made.' },
+                          error: { type: 'string', description: 'Present when the replay failed.' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+        },
+      },
+    },
+    '/v1/webhooks/dead-letters/{id}/replay': {
+      post: {
+        tags: ['Observability'],
+        summary: 'Replay one webhook dead letter',
+        description:
+          'Re-sends one dead letter\'s stored payload to its endpoint (v0.58.0), signed with the ' +
+          'endpoint\'s current secret when it is still configured and carrying an ' +
+          '`x-rvn-replay: 1` header. Unknown id -> 404; already resolved -> 409 (replaying would ' +
+          'duplicate the event); another agent\'s letter under a per-agent key -> 403. An endpoint ' +
+          'that still refuses answers 502 with the updated letter, still pending.',
+        parameters: [
+          { name: 'id', in: 'path', required: true, description: 'Dead-letter id from GET /v1/webhooks/dead-letters.', schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': {
+            description: 'The replay landed; the letter is resolved.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['delivered', 'attempts', 'deadLetter'],
+                  properties: {
+                    delivered: { type: 'boolean', const: true },
+                    attempts: { type: 'integer' },
+                    deadLetter: { $ref: '#/components/schemas/WebhookDeadLetter' },
+                  },
+                },
+              },
+            },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+          '404': { description: 'Unknown dead letter.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '409': { description: 'Already resolved — the event landed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '502': { description: 'Endpoint still did not accept the event; the letter stays pending.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
     '/v1/policies/presets': {
       get: {
         tags: ['Policies'],
@@ -1969,6 +2103,58 @@ export const openApiDocument = {
           reasonCode: { type: 'string', enum: ['DESTINATION_MISSING_QUALIFIER_TAG'], description: 'Reason code reported when satisfied is false.' },
           reason: { type: 'string', description: 'Human-readable reason for the verdict.' },
           error: { type: 'string', description: 'Node error message when the check could not answer.' },
+        },
+      },
+      WebhookPayload: {
+        type: 'object',
+        description: 'The event body POSTed to webhook endpoints (and stored on a dead letter). Public intent facts only — no secrets.',
+        required: ['event', 'version', 'atMs', 'intentId', 'agentId', 'intent'],
+        properties: {
+          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging'] },
+          version: { type: 'integer', const: 1 },
+          atMs: { type: 'integer', description: 'Epoch ms when the event was produced (unchanged on replay).' },
+          intentId: { type: 'string' },
+          agentId: { type: 'string' },
+          intent: {
+            type: 'object',
+            required: ['kind', 'assetName', 'qtyBaseUnits', 'destination'],
+            properties: {
+              kind: { type: 'string' },
+              assetName: { type: 'string' },
+              qtyBaseUnits: { type: 'string' },
+              destination: { type: 'string' },
+            },
+          },
+          decision: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'] },
+              reasonCodes: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          txid: { type: 'string', description: 'Present on intent.executed.' },
+          error: { type: 'string', description: 'Present on intent.execution_failed.' },
+          holdAging: { type: 'object', description: 'Present on intent.hold_aging: ageMs plus quorum progress.' },
+        },
+      },
+      WebhookDeadLetter: {
+        type: 'object',
+        description:
+          'A webhook delivery that exhausted its retries (v0.58.0), persisted for replay. ' +
+          'Pending until a replay lands and sets resolvedAtMs.',
+        required: ['id', 'event', 'endpoint', 'payload', 'attempts', 'lastError', 'createdAtMs', 'updatedAtMs', 'replayCount'],
+        properties: {
+          id: { type: 'string' },
+          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging'] },
+          endpoint: { type: 'string', description: 'The endpoint URL that did not accept the event.' },
+          payload: { $ref: '#/components/schemas/WebhookPayload' },
+          attempts: { type: 'integer', description: 'Total send attempts: original delivery plus replays.' },
+          lastError: { type: 'string', description: 'Last failure seen (HTTP status or network error).' },
+          createdAtMs: { type: 'integer' },
+          updatedAtMs: { type: 'integer' },
+          replayCount: { type: 'integer', description: 'Replay calls made against this letter.' },
+          lastReplayAtMs: { type: 'integer' },
+          resolvedAtMs: { type: 'integer', description: 'Set when a replay landed; absent while pending.' },
         },
       },
       HeldResult: {

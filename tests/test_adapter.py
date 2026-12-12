@@ -156,7 +156,7 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("37 tools built", len(tools) == 37, sorted(by_name))
+        check("40 tools built", len(tools) == 40, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "issue_restricted_asset", "issue_qualifier_asset",
@@ -171,7 +171,8 @@ def main():
                "get_wallet_address",
                "list_tags_for_address", "check_tag", "list_addresses_for_tag",
                "get_openapi", "get_docs", "get_audit",
-               "archive_audit", "create_wallet"} == set(by_name))
+               "archive_audit", "list_dead_letters", "replay_dead_letter",
+               "replay_dead_letters", "create_wallet"} == set(by_name))
         stats = client.get_ratelimit()
         check("client get_ratelimit: unlimited agent reports limited:false",
               stats.get("limited") is False and stats.get("agentId") == AGENT, stats)
@@ -568,6 +569,33 @@ def main():
         check("tool archive_audit with an ancient cutoff archives nothing",
               tool_arch_none.get("archived") is False
               and tool_arch_none.get("entries") == 0, tool_arch_none)
+        # Webhook dead letters (v0.58.0): no webhook is configured on this
+        # API, so the list is empty and batch replay is a no-op; the
+        # down-receiver recovery flow is in demo/dead-letter-test.ts.
+        dead = client.list_dead_letters()
+        check("client list_dead_letters: empty pending shape",
+              dead.get("deadLetters") == [] and dead.get("pending") == 0, dead)
+        tool_dead = json.loads(by_name["list_dead_letters"].invoke({}))
+        check("tool list_dead_letters matches the client shape",
+              tool_dead.get("deadLetters") == [] and tool_dead.get("pending") == 0,
+              tool_dead)
+        batch = client.replay_dead_letters()
+        check("client replay_dead_letters: no-op batch",
+              batch.get("attempted") == 0 and batch.get("delivered") == 0
+              and batch.get("failed") == 0, batch)
+        tool_batch = json.loads(by_name["replay_dead_letters"].invoke({}))
+        check("tool replay_dead_letters: no-op batch",
+              tool_batch.get("attempted") == 0, tool_batch)
+        try:
+            client.replay_dead_letter("no-such-letter")
+            check("client replay_dead_letter unknown id raises 404", False)
+        except RvnApiError as err:
+            check("client replay_dead_letter unknown id raises 404",
+                  err.status == 404, err)
+        tool_unknown = json.loads(
+            by_name["replay_dead_letter"].invoke({"dead_letter_id": "no-such-letter"}))
+        check("tool replay_dead_letter unknown id is an error object",
+              tool_unknown.get("status") == 404, tool_unknown)
         # --- API-key auth passthrough (v0.30.0) ---
         # A second, auth-on API: the client must send its key as a Bearer
         # token, or every gated route raises RvnApiError(401).
