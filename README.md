@@ -74,6 +74,7 @@ verifies clean.
 | POST | `/v1/intents/:id/approve` | approve a held intent (body: optional `approver` label; a quorum hold returns 202 with `approvalsReceived`/`approvalsRequired` until N distinct approvers have approved, then executes; when the hold carries a roster (`quorumApprovers`, M identities) only roster members count — anyone else gets 403) |
 | POST | `/v1/intents/:id/deny` | deny a held intent (any single approver ends the hold) |
 | GET | `/v1/intents/pending` | intents awaiting approval |
+| GET | `/v1/intents` | intent history: past intents with their stored decisions, newest first (filters `agentId`, `kind`, `decision`, `since`/`until` epoch-ms or ISO 8601, `limit` default 50 max 500; read-only) |
 | POST | `/v1/telegram/webhook` | Telegram Approve/Deny button callbacks (its own secret check, no API key) |
 | GET | `/v1/audit` | hash-chained audit trail (`chainValid`) |
 | POST | `/v1/audit/archive` | archive entries older than `beforeMs` (epoch ms; omitted = retention policy, `RVN_AUDIT_RETENTION_DAYS`, default 90 days) to a JSON file with a chain-verification proof, then prune them from the live chain (newest entry always kept as the anchor) |
@@ -498,7 +499,7 @@ With auth on, `RVN_API_KEY` is required — without it every tool call
 `pnpm test:mcp-auth` (boots its own auth-on API).
 
 Tools: `issue_asset`, `reissue_asset`, `transfer_asset`, `simulate_intent`,
-`approve_intent`, `deny_intent`, `pending_intents`, `list_assets`, `get_audit`,
+`approve_intent`, `deny_intent`, `pending_intents`, `list_intents`, `list_assets`, `get_audit`,
 `get_policy`, `set_policy`. Every tool
 call runs through the policy engine and audit exactly like a REST call —
 the MCP server is transport only. Verify with `pnpm mcp-smoke` (API must be
@@ -589,6 +590,28 @@ stale Approve/Deny prompt; a failed edit never fails the expiry.
 `GET /v1/metrics` counts expiries under `approvals.expired`.
 `/v1/health` reports `holdExpiry` (the sweep interval). Verify with
 `pnpm test:hold-expiry`.
+
+## Intent history
+
+`GET /v1/intents` (v0.59.0) lists past intents with their stored
+decisions, newest first, so "what did this agent do yesterday" is one
+read instead of an audit-log scrape. Filters combine (AND): `agentId`,
+`kind` (intent kind), `decision` (`ALLOW` / `REQUIRE_APPROVAL` / `DENY`
+— the stored decision's kind, so a hold later approved reads `ALLOW`
+and a denied hold reads `DENY`), `since` / `until` (inclusive bounds on
+the intent's `requestedAtMs`, each either epoch ms or an ISO 8601
+date/time — pass an offset like `Z` to be unambiguous), and `limit`
+(default 50, max 500; larger values clamp). An unknown kind/decision,
+an unparseable `since`/`until`, a `since` after `until`, or a
+non-positive/non-integer `limit` is a 400 — a typo'd filter never
+silently widens the result. The response is `{ intents, count }`, each
+row an `{ intent, decision }` pair. Read-only: listing writes nothing
+and never touches the audit chain. Under auth a per-agent key queries
+only its own agent (omitted `agentId` defaults to it; naming another
+agent is a 403, audited), while the operator may query any agent — or
+all of them by omitting `agentId`; a read-scope key may use it. The
+`list_intents` MCP tool and LangChain client method + tool proxy the
+route. Verify with `pnpm test:intent-history`.
 
 ## Webhooks
 

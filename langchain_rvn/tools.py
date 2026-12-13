@@ -390,6 +390,38 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def list_intents(
+        agent_id: str = "",
+        kind: str = "",
+        decision: str = "",
+        since: str = "",
+        until: str = "",
+        limit: int = 50,
+    ) -> str:
+        """List past intents with their stored decisions, newest first
+        (v0.59.0): the intent history query, so past activity is
+        queryable without scraping the audit log. Filters combine
+        (AND): agent_id, kind (intent kind), decision (ALLOW /
+        REQUIRE_APPROVAL / DENY), since/until (inclusive bounds on
+        requestedAtMs, epoch ms or ISO 8601), limit (default 50, max
+        500); empty strings mean no filter. An unknown kind/decision
+        or a bad since/until/limit returns an error object. Under auth
+        a per-agent key sees only its own agent. Read-only."""
+        try:
+            return _dump(
+                client.list_intents(
+                    agent_id=agent_id or None,
+                    kind=kind or None,
+                    decision=decision or None,
+                    since=since or None,
+                    until=until or None,
+                    limit=limit,
+                )
+            )
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def get_policy() -> str:
         """Get the calling agent's current policy document."""
         try:
@@ -688,6 +720,7 @@ def build_tools(client: RvnApiClient) -> list:
         approve_intent,
         deny_intent,
         pending_intents,
+        list_intents,
         get_policy,
         set_policy,
         list_presets,

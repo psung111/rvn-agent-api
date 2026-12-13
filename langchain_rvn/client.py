@@ -438,6 +438,39 @@ class RvnApiClient:
     def pending_intents(self) -> dict[str, Any]:
         return self._call("GET", "/v1/intents/pending")
 
+    def list_intents(
+        self,
+        agent_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        decision: Optional[str] = None,
+        since: Any = None,
+        until: Any = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """List past intents with their stored decisions, newest first
+        (v0.59.0): the intent history query. Filters combine (AND):
+        ``agent_id``, ``kind`` (intent kind), ``decision`` (``ALLOW`` /
+        ``REQUIRE_APPROVAL`` / ``DENY`` — the stored decision kind),
+        ``since`` / ``until`` (inclusive bounds on ``requestedAtMs``,
+        epoch ms or ISO 8601), and ``limit`` (default 50, max 500).
+        An unknown kind/decision or a bad since/until/limit raises
+        ``RvnApiError`` with status 400. Under auth a per-agent key
+        sees only its own agent (omitted ``agent_id`` defaults to it);
+        the operator (and auth-off) may query any agent, or all by
+        omitting it. Read-only."""
+        query: dict[str, str] = {"limit": str(limit)}
+        if agent_id is not None:
+            query["agentId"] = agent_id
+        if kind is not None:
+            query["kind"] = kind
+        if decision is not None:
+            query["decision"] = decision
+        if since is not None:
+            query["since"] = str(since)
+        if until is not None:
+            query["until"] = str(until)
+        return self._call("GET", "/v1/intents", query=query)
+
     def simulate_intent(
         self,
         op: str,

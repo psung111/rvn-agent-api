@@ -1,4 +1,80 @@
 # Changelog
+## 2026-12-13 — v0.59.0 (Intent history query, item complete)
+
+- Intent history query: `GET /v1/intents` lists past intents with
+  their stored decisions, newest first, so "what did this agent do
+  yesterday" is one read instead of an audit-log scrape. Filters
+  combine (AND): `agentId`, `kind` (intent kind), `decision` (`ALLOW`
+  / `REQUIRE_APPROVAL` / `DENY` — the stored decision's kind, so a
+  hold later approved reads ALLOW and a denied hold reads DENY),
+  `since` / `until` (inclusive bounds on the intent's
+  `requestedAtMs`, each either epoch ms or an ISO 8601 date/time), and
+  `limit` (default 50, max 500; larger values clamp, like the
+  dead-letter list). An unknown kind/decision, an unparseable
+  since/until (the ISO shape is checked before `Date.parse`, so loose
+  strings it happens to accept stay 400s), a since after until, an
+  empty or repeated parameter, or a non-positive/non-integer limit is
+  a 400 — a typo'd filter never silently widens the result. The
+  response is `{ intents, count }`, each row an `{ intent, decision }`
+  pair. New `IntentStore.query()` seam (`IntentQuery` /
+  `IntentHistoryEntry` in `src/store/types.ts`) on both backends:
+  memory filter/sort and a Postgres `LEFT JOIN` with bound parameters
+  (filters are never interpolated), identical ordering
+  (`requestedAtMs` desc, intent id desc on ties); an intent stored
+  without a decision (the submit path always stores one) lists
+  without one and never matches a decision filter. No migration — the
+  intents/decisions JSONB already carries every filtered field.
+  Read-only: listing writes nothing and never touches the audit
+  chain. Under auth a per-agent key queries only its own agent
+  (omitted `agentId` defaults to it; naming another agent is a 403
+  audited as `AUTH_FAILED` with reason `agent_mismatch`, like the
+  other agent bindings), the operator (and auth-off) may query any
+  agent or all of them by omitting `agentId`, and the method scope
+  gate makes it a read-scope route.
+- New `list_intents` MCP tool (39 MCP tools — the MCP surface has no
+  `get_asset` / `create_wallet`, which is why it trails the LangChain
+  count) and LangChain client method + tool (41 tools), keeping the
+  "adapters cover every route" invariant, and the OpenAPI spec gained
+  the route plus an `IntentHistoryEntry` schema (the drift test covers
+  them). `initialize` now reports server version 0.59.0
+  (`src/mcp.ts`, `package.json`, `langchain_rvn/pyproject.toml`);
+  README route table gained the row and a new "Intent history"
+  section documents the filters.
+- New checks: `pnpm test:intent-history`
+  (`demo/intent-history-test.ts`, 86 checks — store-seam units:
+  empty store, newest-first with the id tie-break, stored decisions,
+  the decision-less row, agent/kind/decision filters, AND
+  combinations, inclusive since/until windows, limit cap/clamp and
+  the 50-row default against 60 seeded intents; a booted-API
+  integration seeding ALLOW / DENY / REQUIRE_APPROVAL intents for two
+  agents and querying every filter and combination, epoch-ms and ISO
+  8601 bounds (incl. date-only), limit, 17 bad-query 400s, read
+  purity — the audit chain does not move, the hold stays pending;
+  plus an auth-on leg — keyless 401, omitted agentId defaults to the
+  key's agent, foreign agent 403 audited as `AUTH_FAILED`
+  agent_mismatch, operator sees all / may name any, read-scope key
+  allowed, write-only key 403, bad filter still 400), intent-query
+  checks in `pnpm test:store` (both backends; 74 PASS on the memory
+  leg), a new MCP smoke section (38; 161 checks, all green), and
+  `pnpm test:langchain` (41 tools, client + tool history shape,
+  unknown kind/decision error shapes; 110 PASS). `pnpm build` clean,
+  `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit
+  chain valid), and all 44 `demo/*-test.ts` suites swept
+  individually, exit 0 each.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:intent-history`
+  script. No local Postgres on this VM, so the Postgres live legs
+  (including the new `query()` LEFT JOIN) were skipped, as in recent
+  sessions; the query follows the existing pending/history patterns
+  with bound parameters only, and the memory leg plus the store
+  suite's shared assertions cover the semantics. The slice needs no
+  migration.
+- The intent history query item is complete; the backlog still holds
+  five items, so none were appended. The next top item is operator
+  CLI dead letters.
 ## 2026-12-12 — v0.58.0 (Webhook dead-letter replay, item complete)
 
 - Webhook dead-letter replay: a delivery that exhausts its retries is

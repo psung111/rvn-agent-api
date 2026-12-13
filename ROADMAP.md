@@ -1914,14 +1914,44 @@ and logs the result in CHANGELOG.md.
   section (37), and `pnpm test:langchain` (40 tools); demo, mcp-smoke,
   and every `test:*` suite still green. The next top item is the
   intent history query.
-- [ ] **Intent history query** — the API has the pending list and the
-  audit chain, but no way to list past intents by agent, kind, or
-  decision over a time range, so an operator or monitoring agent has to
-  scrape the audit log to answer "what did this agent do yesterday".
-  Add `GET /v1/intents` with filters (`agentId`, `kind`, `decision`,
-  `since` / `until`, `limit`), read-only, returning intents with their
-  stored decisions, so past activity is queryable without touching the
-  audit chain.
+- [x] 2026-12-13 — v0.59.0 Intent history query (item complete):
+  `GET /v1/intents` lists past intents with their stored decisions,
+  newest first, so "what did this agent do yesterday" is one read
+  instead of an audit-log scrape. Filters combine (AND): `agentId`,
+  `kind` (intent kind), `decision` (`ALLOW` / `REQUIRE_APPROVAL` /
+  `DENY` — the stored decision's kind, so a hold later approved reads
+  ALLOW and a denied hold reads DENY), `since` / `until` (inclusive
+  bounds on `requestedAtMs`, each epoch ms or ISO 8601), and `limit`
+  (default 50, max 500, larger values clamp). An unknown kind/decision,
+  an unparseable since/until, a since after until, or a
+  non-positive/non-integer limit is a 400 — a typo'd filter never
+  silently widens the result. New `IntentStore.query()` seam
+  (`IntentQuery` / `IntentHistoryEntry`) on both backends — memory
+  filter/sort and a Postgres LEFT JOIN with bound parameters, identical
+  ordering (requestedAtMs desc, intent id desc on ties); an intent
+  stored without a decision lists without one and never matches a
+  decision filter. Read-only: listing writes nothing and never touches
+  the audit chain. Under auth a per-agent key queries only its own
+  agent (omitted `agentId` defaults to it; another agent is a 403
+  audited as `AUTH_FAILED` agent_mismatch), the operator may query any
+  agent or all, and the method scope gate makes it a read-scope route.
+  New `list_intents` MCP tool (39 MCP tools) and LangChain client
+  method + tool (41 tools), keeping the "adapters cover every route"
+  invariant, and the OpenAPI spec gained the route plus an
+  `IntentHistoryEntry` schema (the drift test covers it). Verified
+  with new `pnpm test:intent-history`
+  (`demo/intent-history-test.ts`, 86 checks — store-seam units incl.
+  filters/combinations/inclusive bounds/limit default+clamp/
+  decision-less rows/empty, a booted-API integration seeding ALLOW /
+  DENY / REQUIRE_APPROVAL intents for two agents and querying every
+  filter plus epoch-ms and ISO bounds, 17 bad-query 400s, and read
+  purity, plus an auth-on leg — default-to-own-agent, foreign-agent
+  403 + audit, operator sees all, read-scope allowed, write-only 403,
+  keyless 401), intent-query checks in `pnpm test:store` (both
+  backends), a new MCP smoke section (38), and `pnpm test:langchain`
+  (41 tools, client + tool history shape); demo, mcp-smoke, and every
+  `test:*` suite still green. The next top item is operator CLI dead
+  letters.
 - [ ] **Operator CLI dead letters** — the CLI covers holds, audit and
   policy, but recovering a missed webhook still means hand-rolled curl
   against the dead-letter routes. Add `dead-letters [--resolved]` and

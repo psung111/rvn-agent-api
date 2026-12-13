@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.58.0',
+    version: '0.59.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1290,6 +1290,50 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/intents': {
+      get: {
+        tags: ['Intents'],
+        summary: 'Intent history query',
+        description:
+          'Past intents with their stored decisions, newest first (v0.59.0), so past activity ' +
+          'is queryable without scraping the audit chain. Filters combine (AND): agentId, kind, ' +
+          'decision (the stored decision kind — a hold later approved reads ALLOW, a denied hold ' +
+          'reads DENY), since/until (inclusive bounds on requestedAtMs, epoch ms or ISO 8601), ' +
+          'and limit (default 50, max 500). An unknown kind/decision, an unparseable since/until, ' +
+          'a since after until, or a non-positive/non-integer limit is a 400. Under auth a ' +
+          'per-agent key queries only its own agent (omitted agentId defaults to it; another ' +
+          'agent is a 403); the operator may query any agent or all. Read-only — listing writes ' +
+          'nothing and never touches the audit chain.',
+        parameters: [
+          { name: 'agentId', in: 'query', required: false, description: 'Only this agent. Under auth a per-agent key defaults to its own agent and cannot name another.', schema: { type: 'string' } },
+          { name: 'kind', in: 'query', required: false, description: 'Intent kind filter.', schema: { type: 'string', enum: ['issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset', 'issue_unique', 'issue_restricted', 'issue_qualifier', 'freeze_asset_address', 'unfreeze_asset_address', 'add_tag', 'remove_tag'] } },
+          { name: 'decision', in: 'query', required: false, description: 'Stored decision kind filter.', schema: { type: 'string', enum: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'] } },
+          { name: 'since', in: 'query', required: false, description: 'Inclusive lower bound on requestedAtMs: epoch ms or ISO 8601 date/time.', schema: { type: 'string' } },
+          { name: 'until', in: 'query', required: false, description: 'Inclusive upper bound on requestedAtMs: epoch ms or ISO 8601 date/time.', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', required: false, description: 'Max intents to return (default 50, max 500; larger values clamp).', schema: { type: 'integer', minimum: 1, maximum: 500, default: 50 } },
+        ],
+        responses: {
+          '200': {
+            description: 'Matching intents with their stored decisions, newest first.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['intents', 'count'],
+                  properties: {
+                    intents: { type: 'array', items: { $ref: '#/components/schemas/IntentHistoryEntry' } },
+                    count: { type: 'integer', description: 'Rows returned (the intents array length).' },
+                  },
+                },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+        },
+      },
+    },
     '/v1/intents/pending': {
       get: {
         tags: ['Intents'],
@@ -2013,6 +2057,17 @@ export const openApiDocument = {
               verifierString: { type: 'string', description: 'issue_restricted: the verifier string recorded at issuance.' },
             },
           },
+        },
+      },
+      IntentHistoryEntry: {
+        type: 'object',
+        description:
+          'One intent-history row (v0.59.0): the intent plus its stored decision. The decision ' +
+          'is absent only for an intent stored without one (the submit path always stores one).',
+        required: ['intent'],
+        properties: {
+          intent: { $ref: '#/components/schemas/RvnIntent' },
+          decision: { $ref: '#/components/schemas/Decision' },
         },
       },
       RvnPolicy: {

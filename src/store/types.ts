@@ -1,7 +1,7 @@
 import type { ApiKeyRecord } from '../auth/keys.js';
 import type { AuditEntry, AuditKind } from '../audit.js';
 import type { PolicyVersion } from '../policy/history.js';
-import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from '../policy/index.js';
+import type { Decision, DecisionKind, IntentKind, IssueLedger, RvnIntent, RvnPolicy } from '../policy/index.js';
 import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
 
 /** Policy documents keyed by agent id ('*' is the default). */
@@ -44,6 +44,37 @@ export interface IntentStore {
    * evaluation, so the current intent is not in the result.
    */
   history(agentId: string, limit?: number): Promise<RvnIntent[]>;
+  /**
+   * Past intents with their stored decisions, newest first (v0.59.0) —
+   * the intent history query behind GET /v1/intents. Every filter is
+   * optional and they combine (AND): agentId, intent kind, decision
+   * kind, and an inclusive requestedAtMs range (sinceMs..untilMs).
+   * `limit` defaults to 50 and is clamped to 1..500. An intent with no
+   * stored decision (never produced by the submit path, which always
+   * stores one) comes back without a `decision` and never matches a
+   * decision filter. Ties on requestedAtMs break by intent id
+   * descending, so both backends order identically. Read-only.
+   */
+  query(filter?: IntentQuery): Promise<IntentHistoryEntry[]>;
+}
+
+/** Filters for IntentStore.query (v0.59.0); all optional, combined with AND. */
+export interface IntentQuery {
+  agentId?: string;
+  kind?: IntentKind;
+  decision?: DecisionKind;
+  /** Inclusive lower bound on the intent's requestedAtMs (epoch ms). */
+  sinceMs?: number;
+  /** Inclusive upper bound on the intent's requestedAtMs (epoch ms). */
+  untilMs?: number;
+  /** Max rows (default 50, clamped to 1..500). */
+  limit?: number;
+}
+
+/** One intent-history row: the intent plus its stored decision, when it has one. */
+export interface IntentHistoryEntry {
+  intent: RvnIntent;
+  decision?: Decision;
 }
 
 /** Hash-chained audit log. Implementations must preserve chain order. */

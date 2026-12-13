@@ -4,7 +4,7 @@ import { MigrationError } from './migrations.js';
 import { PostgresStore } from './postgres.js';
 import type { Store } from './types.js';
 
-export type { Store } from './types.js';
+export type { IntentHistoryEntry, IntentQuery, Store } from './types.js';
 export { MemoryStore } from './memory.js';
 export { MigrationError } from './migrations.js';
 export type { Migration } from './migrations.js';

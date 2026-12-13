@@ -5,7 +5,7 @@ import type { PolicyVersion } from '../policy/history.js';
 import type { AuditEntry, AuditKind } from '../audit.js';
 import type { Decision, RvnIntent, RvnPolicy } from '../policy/index.js';
 import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
-import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
+import type { ApiKeyStore, AuditStore, IntentHistoryEntry, IntentQuery, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
 
 class MemoryPolicyStore implements PolicyStore {
   private policies = new Map<string, RvnPolicy>([['*', defaultPolicy()]]);
@@ -77,6 +77,23 @@ class MemoryIntentStore implements IntentStore {
       .filter((intent) => intent.agentId === agentId)
       .sort((a, b) => b.requestedAtMs - a.requestedAtMs)
       .slice(0, n);
+  }
+  async query(filter: IntentQuery = {}): Promise<IntentHistoryEntry[]> {
+    const n = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+    const out: IntentHistoryEntry[] = [];
+    for (const intent of this.intents.values()) {
+      if (filter.agentId !== undefined && intent.agentId !== filter.agentId) continue;
+      if (filter.kind !== undefined && intent.kind !== filter.kind) continue;
+      if (filter.sinceMs !== undefined && intent.requestedAtMs < filter.sinceMs) continue;
+      if (filter.untilMs !== undefined && intent.requestedAtMs > filter.untilMs) continue;
+      const decision = this.decisions.get(intent.id);
+      if (filter.decision !== undefined && decision?.kind !== filter.decision) continue;
+      out.push(decision ? { intent, decision } : { intent });
+    }
+    out.sort((a, b) =>
+      b.intent.requestedAtMs - a.intent.requestedAtMs ||
+      (a.intent.id < b.intent.id ? 1 : a.intent.id > b.intent.id ? -1 : 0));
+    return out.slice(0, n);
   }
 }
 

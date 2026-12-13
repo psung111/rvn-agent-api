@@ -7,7 +7,7 @@ import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from '../policy/inde
 import { applyMigrations, loadMigrations, type Migration } from './migrations.js';
 import { auditPartitionDdl, auditPartitionFor } from './partitions.js';
 import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
-import type { ApiKeyStore, AuditStore, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
+import type { ApiKeyStore, AuditStore, IntentHistoryEntry, IntentQuery, IntentStore, PolicyStore, RateLimitBucketState, RateLimitStore, Store, WalletStore, WebhookDeadLetterStore } from './types.js';
 
 function rowToEntry(r: {
   seq: string | number; prev_hash: string; hash: string; at_ms: string | number;
@@ -152,6 +152,36 @@ class PostgresIntentStore implements IntentStore {
       [agentId, n],
     );
     return rows.map((r) => r.intent as RvnIntent);
+  }
+  async query(filter: IntentQuery = {}): Promise<IntentHistoryEntry[]> {
+    const n = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+    // LEFT JOIN: an intent with no stored decision still lists (without
+    // one) unless a decision filter is set, which only matches rows
+    // whose decision kind equals it. Filters are bound parameters, never
+    // interpolated; the clause list is built from fixed strings only.
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    const bind = (clause: string, value: unknown) => {
+      params.push(value);
+      clauses.push(clause.replace('?', `$${params.length}`));
+    };
+    if (filter.agentId !== undefined) bind("i.intent->>'agentId' = ?", filter.agentId);
+    if (filter.kind !== undefined) bind("i.intent->>'kind' = ?", filter.kind);
+    if (filter.decision !== undefined) bind("d.decision->>'kind' = ?", filter.decision);
+    if (filter.sinceMs !== undefined) bind("(i.intent->>'requestedAtMs')::bigint >= ?", filter.sinceMs);
+    if (filter.untilMs !== undefined) bind("(i.intent->>'requestedAtMs')::bigint <= ?", filter.untilMs);
+    params.push(n);
+    const { rows } = await this.pool.query(
+      `SELECT i.intent, d.decision FROM intents i
+       LEFT JOIN decisions d ON d.intent_id = i.id
+       ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
+       ORDER BY (i.intent->>'requestedAtMs')::bigint DESC, i.id DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    return rows.map((r) => (r.decision
+      ? { intent: r.intent as RvnIntent, decision: r.decision as Decision }
+      : { intent: r.intent as RvnIntent }));
   }
 }
 

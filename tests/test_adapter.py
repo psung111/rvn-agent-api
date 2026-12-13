@@ -156,14 +156,14 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("40 tools built", len(tools) == 40, sorted(by_name))
+        check("41 tools built", len(tools) == 41, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "issue_restricted_asset", "issue_qualifier_asset",
                "freeze_asset_address", "unfreeze_asset_address",
                "add_tag", "remove_tag",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
-               "approve_intent", "deny_intent", "pending_intents", "get_policy",
+               "approve_intent", "deny_intent", "pending_intents", "list_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
                "rollback_policy", "get_ratelimit",
                "get_anomaly_stats", "get_metrics", "get_metrics_prometheus",
@@ -596,6 +596,36 @@ def main():
             by_name["replay_dead_letter"].invoke({"dead_letter_id": "no-such-letter"}))
         check("tool replay_dead_letter unknown id is an error object",
               tool_unknown.get("status") == 404, tool_unknown)
+        # Intent history (v0.59.0): this session submitted intents for
+        # AGENT, so the history is non-empty and decision-filterable.
+        hist = client.list_intents(agent_id=AGENT)
+        check("client list_intents: agent history with stored decisions",
+              hist.get("count", 0) > 0
+              and hist["count"] == len(hist["intents"])
+              and all(r["intent"]["agentId"] == AGENT
+                      and r["decision"]["intentId"] == r["intent"]["id"]
+                      for r in hist["intents"]), hist.get("count"))
+        hist_allow = client.list_intents(agent_id=AGENT, decision="ALLOW", limit=5)
+        check("client list_intents: decision filter + limit",
+              hist_allow.get("count", 99) <= 5
+              and all(r["decision"]["kind"] == "ALLOW"
+                      for r in hist_allow["intents"]), hist_allow.get("count"))
+        tool_hist = json.loads(by_name["list_intents"].invoke(
+            {"agent_id": AGENT, "kind": "issue_asset"}))
+        check("tool list_intents: kind filter shape",
+              tool_hist.get("count", 0) > 0
+              and all(r["intent"]["kind"] == "issue_asset"
+                      for r in tool_hist["intents"]), tool_hist.get("count"))
+        try:
+            client.list_intents(kind="bogus")
+            check("client list_intents unknown kind raises 400", False)
+        except RvnApiError as err:
+            check("client list_intents unknown kind raises 400",
+                  err.status == 400, err)
+        tool_hist_bad = json.loads(
+            by_name["list_intents"].invoke({"decision": "MAYBE"}))
+        check("tool list_intents unknown decision is an error object",
+              tool_hist_bad.get("status") == 400, tool_hist_bad)
         # --- API-key auth passthrough (v0.30.0) ---
         # A second, auth-on API: the client must send its key as a Bearer
         # token, or every gated route raises RvnApiError(401).

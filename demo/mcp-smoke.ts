@@ -68,6 +68,8 @@
  *       nothing is pending (the smoke API has no webhook configured, so
  *       no letters exist — the recovery flow itself is in
  *       demo/dead-letter-test.ts)
+ *   38. intent history via MCP (v0.59.0): list_intents shape, decision
+ *       filter, limit, agent filter, unknown kind errors
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -509,7 +511,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.58.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.59.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -521,7 +523,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.58.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.59.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -870,6 +872,29 @@ async function main(): Promise<void> {
   check('replay_dead_letters via MCP reports attempted/delivered/failed',
     dlBatch.ok && typeof dlBatch.body.attempted === 'number' &&
       dlBatch.body.delivered + dlBatch.body.failed === dlBatch.body.attempted, dlBatch.body);
+
+  // 38. intent history via MCP (v0.59.0) — the smoke session has
+  // submitted plenty of intents by now, so the history is non-empty.
+  check('tools/list includes list_intents', names.includes('list_intents'), names);
+  const intentHist = await toolCall('list_intents', {});
+  check('list_intents via MCP returns intents with decisions, newest first',
+    intentHist.ok && Array.isArray(intentHist.body.intents) && intentHist.body.count === intentHist.body.intents.length &&
+      intentHist.body.count > 0 &&
+      intentHist.body.intents.every((r: any) => r.intent?.id && r.decision?.intentId === r.intent.id) &&
+      intentHist.body.intents.every((r: any, i: number) =>
+        i === 0 || intentHist.body.intents[i - 1].intent.requestedAtMs >= r.intent.requestedAtMs),
+    intentHist.body.count);
+  const intentHistAllow = await toolCall('list_intents', { decision: 'ALLOW', limit: 5 });
+  check('list_intents decision filter + limit via MCP',
+    intentHistAllow.ok && intentHistAllow.body.count <= 5 &&
+      intentHistAllow.body.intents.every((r: any) => r.decision?.kind === 'ALLOW'), intentHistAllow.body.count);
+  const intentHistAgent = await toolCall('list_intents', { agentId: qlAgent });
+  check('list_intents agent filter via MCP',
+    intentHistAgent.ok && intentHistAgent.body.count > 0 &&
+      intentHistAgent.body.intents.every((r: any) => r.intent.agentId === qlAgent), intentHistAgent.body.count);
+  const intentHistBad = await toolCall('list_intents', { kind: 'bogus' });
+  check('list_intents unknown kind surfaces a 400 error',
+    !intentHistBad.ok && intentHistBad.body.httpStatus === 400, intentHistBad.body);
 
   child.kill();
   shuttingDown = true;

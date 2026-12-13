@@ -19,6 +19,7 @@
  *   - approve_intent   -> POST /v1/intents/:id/approve
  *   - deny_intent      -> POST /v1/intents/:id/deny
  *   - pending_intents  -> GET  /v1/intents/pending
+ *   - list_intents     -> GET  /v1/intents (intent history query)
  *   - list_assets      -> GET  /v1/assets
  *   - get_audit        -> GET  /v1/audit (chain validity + entries)
  *   - get_policy       -> GET  /v1/policies/:agentId
@@ -452,6 +453,28 @@ const TOOLS: ToolDef[] = [
       'A quorum hold reports its progress on the decision: quorumRequired (N), approvals ' +
       'recorded so far, and quorumApprovers (the M-strong roster, when one is set).',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_intents',
+    description:
+      'List past intents with their stored decisions, newest first (GET /v1/intents, v0.59.0): ' +
+      'the intent history query, so "what did this agent do yesterday" needs no audit-log scrape. ' +
+      'Filters combine (AND): agentId, kind (intent kind), decision (ALLOW / REQUIRE_APPROVAL / ' +
+      'DENY — the stored decision kind), since/until (inclusive bounds on requestedAtMs, epoch ' +
+      'ms or ISO 8601), limit (default 50, max 500). An unknown kind/decision or a bad ' +
+      'since/until/limit is an error, never a silently wider result. Under auth a per-agent key ' +
+      'sees only its own agent (omitted agentId defaults to it). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Only this agent (default: the key agent under auth, all agents otherwise)' },
+        kind: { type: 'string', description: 'Intent kind, e.g. issue_asset, transfer_asset, reissue_asset, issue_subasset, issue_unique, issue_restricted, issue_qualifier, freeze_asset_address, unfreeze_asset_address, add_tag, remove_tag' },
+        decision: { type: 'string', description: 'Stored decision kind: ALLOW, REQUIRE_APPROVAL, or DENY' },
+        since: { type: 'string', description: 'Inclusive lower bound on requestedAtMs: epoch ms or ISO 8601 date/time' },
+        until: { type: 'string', description: 'Inclusive upper bound on requestedAtMs: epoch ms or ISO 8601 date/time' },
+        limit: { type: 'number', description: 'Max intents to return (default 50, max 500)' },
+      },
+    },
   },
   {
     name: 'get_policy',
@@ -1051,6 +1074,18 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const { status, body } = await api('/v1/intents/pending');
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
     }
+    case 'list_intents': {
+      const params = new URLSearchParams();
+      for (const name of ['agentId', 'kind', 'decision', 'since', 'until'] as const) {
+        const value = args[name];
+        if (typeof value === 'string' && value) params.set(name, value);
+        else if (typeof value === 'number') params.set(name, String(value));
+      }
+      if (typeof args.limit === 'number') params.set('limit', String(args.limit));
+      const qs = params.toString();
+      const { status, body } = await api(`/v1/intents${qs ? `?${qs}` : ''}`);
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
     case 'get_policy': {
       const agentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : 'agent-1';
       const { status, body } = await api(`/v1/policies/${encodeURIComponent(agentId)}`);
@@ -1236,7 +1271,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.58.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.59.0' },
       });
     }
     case 'notifications/initialized':

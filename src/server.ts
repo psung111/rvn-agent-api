@@ -56,6 +56,8 @@ import {
   validateRateLimitKindFields,
   type AnomalySignal,
   type Decision,
+  type DecisionKind,
+  type IntentKind,
   type FundingCheck,
   type IpfsMetadataCheck,
   type RestrictedTagCheck,
@@ -2257,6 +2259,111 @@ async function main() {
       }
     }
     return { ok: true };
+  });
+
+  /**
+   * Intent history query (v0.59.0): past intents with their stored
+   * decisions, newest first, so "what did this agent do yesterday" is
+   * one read instead of an audit-log scrape. Filters (all optional,
+   * combined with AND): `agentId`, `kind` (intent kind), `decision`
+   * (ALLOW / REQUIRE_APPROVAL / DENY — the stored decision's kind, so a
+   * hold later approved reads ALLOW and a denied hold reads DENY),
+   * `since` / `until` (inclusive bounds on the intent's
+   * requestedAtMs, each either epoch ms or an ISO 8601 date/time), and
+   * `limit` (default 50, clamped to max 500). An unknown kind/decision,
+   * an unparseable since/until, a since after until, or a non-positive
+   * / non-integer limit is a 400 — a typo'd filter must never silently
+   * widen the result. Read-only: listing writes nothing and never
+   * touches the audit chain. Under auth a per-agent key queries only
+   * its own agent (omitted agentId defaults to it; another agent is a
+   * 403, audited like the other agent bindings); the operator (and
+   * auth-off) may query any agent, or all of them by omitting agentId.
+   * A GET, so a read-scope key may use it.
+   */
+  app.get('/v1/intents', async (req, reply) => {
+    const q = req.query as Record<string, unknown>;
+    const bad = (error: string) => reply.code(400).send({ error });
+    // A repeated parameter arrives as an array; every filter here is a
+    // single value, so anything but a string is malformed.
+    for (const name of ['agentId', 'kind', 'decision', 'since', 'until', 'limit']) {
+      if (q[name] !== undefined && typeof q[name] !== 'string') {
+        return bad(`${name} must be a single value`);
+      }
+    }
+    const agentParam = q.agentId as string | undefined;
+    if (agentParam !== undefined && !agentParam) return bad('agentId must not be empty');
+    const INTENT_KINDS: IntentKind[] = [
+      'issue_asset', 'transfer_asset', 'reissue_asset', 'issue_subasset',
+      'issue_unique', 'issue_restricted', 'issue_qualifier',
+      'freeze_asset_address', 'unfreeze_asset_address', 'add_tag', 'remove_tag',
+    ];
+    const kind = q.kind as string | undefined;
+    if (kind !== undefined && !INTENT_KINDS.includes(kind as IntentKind)) {
+      return bad(`unknown kind '${kind}' (expected one of ${INTENT_KINDS.join(', ')})`);
+    }
+    const DECISION_KINDS: DecisionKind[] = ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'];
+    const decision = q.decision as string | undefined;
+    if (decision !== undefined && !DECISION_KINDS.includes(decision as DecisionKind)) {
+      return bad(`unknown decision '${decision}' (expected one of ${DECISION_KINDS.join(', ')})`);
+    }
+    // since/until: epoch ms (digits only) or ISO 8601. The ISO shape is
+    // checked before Date.parse so loose strings Date.parse happens to
+    // accept ('tomorrow', 'Dec 13') stay 400s; a date-only value reads
+    // as UTC midnight, a date-time without an offset as local time —
+    // pass an offset (Z) to be unambiguous.
+    const parseWhen = (value: string): number | undefined => {
+      if (/^\d+$/.test(value)) {
+        const ms = Number(value);
+        return Number.isSafeInteger(ms) ? ms : undefined;
+      }
+      if (/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) {
+        const ms = Date.parse(value);
+        return Number.isFinite(ms) ? ms : undefined;
+      }
+      return undefined;
+    };
+    let sinceMs: number | undefined;
+    let untilMs: number | undefined;
+    if (q.since !== undefined) {
+      sinceMs = parseWhen(q.since as string);
+      if (sinceMs === undefined) return bad('since must be epoch ms or an ISO 8601 date/time');
+    }
+    if (q.until !== undefined) {
+      untilMs = parseWhen(q.until as string);
+      if (untilMs === undefined) return bad('until must be epoch ms or an ISO 8601 date/time');
+    }
+    if (sinceMs !== undefined && untilMs !== undefined && sinceMs > untilMs) {
+      return bad('since must not be after until');
+    }
+    let limit = 50;
+    if (q.limit !== undefined) {
+      if (!/^\d+$/.test(q.limit as string) || Number(q.limit) < 1) {
+        return bad('limit must be a positive integer (default 50, max 500)');
+      }
+      limit = Math.min(Number(q.limit), 500);
+    }
+    // Per-agent binding: a non-operator key defaults to its own agent
+    // and cannot name another (403, audited); the operator may name
+    // any agent or none (all agents).
+    const identity = authOf(req);
+    let agentId = agentParam;
+    if (!identity.operator) {
+      if (agentId === undefined) {
+        agentId = identity.agentId;
+      } else {
+        const forbidden = await checkAgentParam(req, agentId);
+        if (forbidden) return reply.code(403).send({ error: forbidden });
+      }
+    }
+    const intents = await store.intents.query({
+      ...(agentId !== undefined ? { agentId } : {}),
+      ...(kind !== undefined ? { kind: kind as IntentKind } : {}),
+      ...(decision !== undefined ? { decision: decision as DecisionKind } : {}),
+      ...(sinceMs !== undefined ? { sinceMs } : {}),
+      ...(untilMs !== undefined ? { untilMs } : {}),
+      limit,
+    });
+    return { intents, count: intents.length };
   });
 
   app.get('/v1/intents/pending', async () => {

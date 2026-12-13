@@ -37,6 +37,7 @@
     "test:guardrail": "tsx demo/guardrail-test.ts",
     "test:hold-aging": "tsx demo/hold-aging-test.ts",
     "test:hold-expiry": "tsx demo/hold-expiry-test.ts",
+    "test:intent-history": "tsx demo/intent-history-test.ts",
     "test:ipfs": "tsx demo/ipfs-test.ts",
     "test:langchain": "python3 tests/test_adapter.py",
     "test:mcp-auth": "tsx demo/mcp-auth-test.ts",
@@ -69,5 +70,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.58.0"
+  "version": "0.59.0"
 }

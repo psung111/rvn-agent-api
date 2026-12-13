@@ -16,7 +16,8 @@
  * seam (set/get/all round-trip), the API-key seam (issue/getByHash/
  * list/revoke round-trip, hashes only), and the per-agent wallet
  * address seam (v0.41.0: set/get round-trip, per-agent isolation), and
- * the webhook dead-letter seam (v0.58.0: add/list/pending/markReplay).
+ * the webhook dead-letter seam (v0.58.0: add/list/pending/markReplay), and
+ * the intent-history query seam (v0.59.0: query filters/ordering/limit).
  */
 import { Pool } from 'pg';
 import { verifyChain, type AuditEntry } from '../src/audit.js';
@@ -303,6 +304,39 @@ async function runSuite(label: string, store: Store) {
   check('dead letter unknown id is undefined',
     (await store.deadLetters.get('no-such-letter')) === undefined &&
       (await store.deadLetters.markReplay('no-such-letter', { atMs: 1, attempts: 1, ok: true })) === undefined);
+
+  // Intent history query (v0.59.0): filters, ordering, limit — scoped
+  // to a label-unique agent so the suite's other intents cannot leak in
+  // (the Postgres leg shares tables with the memory leg's leftovers
+  // only after its TRUNCATE, but other agents' rows exist either way).
+  const queryAgent = `${label}-hist-agent`;
+  const querySeed: Array<[string, RvnIntent['kind'], number, Decision['kind'] | undefined]> = [
+    [`${label}-hist-1`, 'issue_asset', 1000, 'ALLOW'],
+    [`${label}-hist-2`, 'transfer_asset', 2000, 'REQUIRE_APPROVAL'],
+    [`${label}-hist-3`, 'issue_asset', 3000, 'DENY'],
+    [`${label}-hist-4`, 'issue_asset', 4000, undefined],
+  ];
+  for (const [id, kind, atMs, decisionKind] of querySeed) {
+    const intent = { ...makeIntent(id, queryAgent), kind, requestedAtMs: atMs };
+    await store.intents.putIntent(intent);
+    if (decisionKind) await store.intents.putDecision(id, makeDecision(intent, decisionKind));
+  }
+  const queryAll = await store.intents.query({ agentId: queryAgent });
+  check('intent query is newest first with stored decisions',
+    queryAll.map((e) => e.intent.id).join(',') ===
+      `${label}-hist-4,${label}-hist-3,${label}-hist-2,${label}-hist-1` &&
+      queryAll[0]?.decision === undefined && queryAll[1]?.decision?.kind === 'DENY',
+    queryAll.map((e) => e.intent.id));
+  check('intent query kind + decision filters combine',
+    (await store.intents.query({ agentId: queryAgent, kind: 'issue_asset', decision: 'ALLOW' }))
+      .map((e) => e.intent.id).join(',') === `${label}-hist-1`);
+  check('intent query time window is inclusive',
+    (await store.intents.query({ agentId: queryAgent, sinceMs: 2000, untilMs: 3000 }))
+      .map((e) => e.intent.id).join(',') === `${label}-hist-3,${label}-hist-2`);
+  check('intent query limit caps rows',
+    (await store.intents.query({ agentId: queryAgent, limit: 2 })).length === 2);
+  check('intent query unknown agent is empty',
+    (await store.intents.query({ agentId: `${label}-hist-nobody` })).length === 0);
 
   await store.close();
 }
