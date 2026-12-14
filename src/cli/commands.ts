@@ -1,6 +1,7 @@
 /**
- * Operator CLI commands (v0.52.0) — the hold workflow (pending / approve /
- * deny, v0.51.0) plus audit-chain verification and policy read/set.
+ * Operator CLI commands (v0.60.0) — the hold workflow (pending / approve /
+ * deny, v0.51.0), audit-chain verification and policy read/set (v0.52.0),
+ * plus webhook dead-letter listing and replay (v0.60.0).
  *
  * Everything here is pure over a `CliTransport`: `runCli` takes the
  * transport and the raw argv and returns `{ exitCode, stdout, stderr }`,
@@ -16,6 +17,12 @@
  * and anchored at the oldest returned entry's prevHash — exactly the
  * anchor the server uses after a retention prune). Either check failing
  * is exit 1 with the broken seq named.
+ *
+ * Dead-letter replay mirrors the routes: a single replay that the
+ * endpoint still refuses is exit 1 (the letter stays pending with its
+ * attempts/lastError updated server-side); a batch replay prints every
+ * per-letter outcome and is exit 1 when any letter failed, so a script
+ * can tell a clean drain from a partial one.
  *
  * Policy set is read-modify-write: GET the agent's live policy, apply
  * the `field=value` overrides, PUT the merged policy back. The server
@@ -65,6 +72,9 @@ Commands:
   audit [--limit <n>]                    verify the audit chain (server verdict + local hash recompute)
   policy get <agentId>                   show an agent's policy
   policy set <agentId> <field=value>...  change policy fields (GET, apply, PUT back)
+  dead-letters [--resolved] [--limit n]  list webhook dead letters (pending first)
+  replay <dead-letter-id>                re-send one dead letter to its endpoint
+  replay --all [--limit n]               replay pending dead letters, oldest first
   help                                   show this help
 
 Policy fields (set): maxIssueQtyBaseUnits, approvalAboveIssueQtyBaseUnits,
@@ -85,6 +95,8 @@ Examples:
   pnpm cli audit
   pnpm cli policy get agent-1
   pnpm cli policy set agent-1 decisionTtlSeconds=300 allowedDestinations=addr1,addr2
+  pnpm cli dead-letters
+  pnpm cli replay --all
   RVN_API_KEY=rvn_... pnpm cli pending --json`;
 
 interface ParsedArgs {
@@ -95,8 +107,12 @@ interface ParsedArgs {
   json: boolean;
   approver: string;
   agentId?: string;
-  /** Audit tail size (default AUDIT_DEFAULT_LIMIT). */
+  /** Audit tail size / dead-letter list size / batch replay size. */
   limit?: number;
+  /** dead-letters: also show letters a replay already landed. */
+  resolved: boolean;
+  /** replay: batch-drain every pending letter instead of one id. */
+  all: boolean;
   error?: string;
 }
 
@@ -113,11 +129,21 @@ export function parseArgs(argv: string[], env: CliEnv): ParsedArgs {
     apiKey: env.RVN_API_KEY,
     json: false,
     approver: DEFAULT_APPROVER,
+    resolved: false,
+    all: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--json') {
       parsed.json = true;
+      continue;
+    }
+    if (arg === '--resolved') {
+      parsed.resolved = true;
+      continue;
+    }
+    if (arg === '--all') {
+      parsed.all = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') {
@@ -579,6 +605,142 @@ async function runPolicy(client: CliTransport, parsed: ParsedArgs): Promise<CliR
   return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
 }
 
+// ---- webhook dead letters ----
+
+export const DEAD_LETTERS_DEFAULT_LIMIT = 50;
+export const REPLAY_ALL_MAX_LIMIT = 200;
+
+interface DeadLetter {
+  id: string;
+  event: string;
+  endpoint: string;
+  payload?: { agentId?: string; intentId?: string };
+  attempts: number;
+  lastError: string;
+  createdAtMs: number;
+  replayCount: number;
+  resolvedAtMs?: number;
+}
+
+function formatDeadLetter(letter: DeadLetter, nowMs: number): string {
+  const agent = letter.payload?.agentId ? `  agent ${letter.payload.agentId}` : '';
+  const intent = letter.payload?.intentId ? `  intent ${truncate(letter.payload.intentId, 13)}` : '';
+  const state =
+    letter.resolvedAtMs !== undefined
+      ? `resolved ${formatAgeMs(Math.max(0, nowMs - letter.resolvedAtMs))} ago`
+      : `pending for ${formatAgeMs(Math.max(0, nowMs - letter.createdAtMs))}`;
+  return (
+    `${letter.id}  ${letter.event}  ->  ${truncate(letter.endpoint, 48)}${agent}${intent}` +
+    `  attempts ${letter.attempts}  replays ${letter.replayCount}  ${state}` +
+    `  last error: ${truncate(letter.lastError, 80)}`
+  );
+}
+
+async function runDeadLetters(client: CliTransport, parsed: ParsedArgs): Promise<CliResult> {
+  if (parsed.positionals.length > 0) {
+    return { exitCode: 2, stdout: '', stderr: `error: dead-letters takes no arguments\n${USAGE}\n` };
+  }
+  const limit = parsed.limit ?? DEAD_LETTERS_DEFAULT_LIMIT;
+  const query = `?limit=${limit}${parsed.resolved ? '&includeResolved=true' : ''}`;
+  let res: { status: number; body: unknown };
+  try {
+    res = await client.get(`/v1/webhooks/dead-letters${query}`);
+  } catch (err) {
+    return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+  }
+  if (res.status !== 200 || !isRecord(res.body) || !Array.isArray(res.body.deadLetters)) {
+    return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+  }
+  if (parsed.json) return { exitCode: 0, stdout: `${JSON.stringify(res.body, null, 2)}\n`, stderr: '' };
+  const letters = res.body.deadLetters as DeadLetter[];
+  if (letters.length === 0) {
+    return {
+      exitCode: 0,
+      stdout: parsed.resolved ? 'No dead letters.\n' : 'No pending dead letters.\n',
+      stderr: '',
+    };
+  }
+  const pending = typeof res.body.pending === 'number' ? `, ${res.body.pending} pending` : '';
+  const lines = letters.map((l) => formatDeadLetter(l, Date.now()));
+  return { exitCode: 0, stdout: `${letters.length} dead letter(s) shown${pending}:\n${lines.join('\n')}\n`, stderr: '' };
+}
+
+async function runReplay(client: CliTransport, parsed: ParsedArgs): Promise<CliResult> {
+  const id = parsed.positionals[0];
+  if (parsed.all && id !== undefined) {
+    return { exitCode: 2, stdout: '', stderr: `error: replay takes either a dead-letter id or --all, not both\n${USAGE}\n` };
+  }
+  if (!parsed.all && id === undefined) {
+    return { exitCode: 2, stdout: '', stderr: `error: replay needs a dead-letter id or --all\n${USAGE}\n` };
+  }
+  if (parsed.positionals.length > 1) {
+    return { exitCode: 2, stdout: '', stderr: `error: replay takes exactly one dead-letter id\n${USAGE}\n` };
+  }
+  if (!parsed.all && parsed.limit !== undefined) {
+    return { exitCode: 2, stdout: '', stderr: `error: --limit only applies to replay --all\n${USAGE}\n` };
+  }
+  if (parsed.all && parsed.limit !== undefined && parsed.limit > REPLAY_ALL_MAX_LIMIT) {
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: `error: --limit for replay --all needs an integer 1..${REPLAY_ALL_MAX_LIMIT}\n${USAGE}\n`,
+    };
+  }
+  let res: { status: number; body: unknown };
+  try {
+    res = parsed.all
+      ? await client.post('/v1/webhooks/dead-letters/replay', parsed.limit === undefined ? {} : { limit: parsed.limit })
+      : await client.post(`/v1/webhooks/dead-letters/${encodeURIComponent(id!)}/replay`, {});
+  } catch (err) {
+    return { exitCode: 1, stdout: '', stderr: `error: ${err instanceof Error ? err.message : String(err)}\n` };
+  }
+  if (!parsed.all) {
+    if (res.status === 200 && isRecord(res.body)) {
+      if (parsed.json) return { exitCode: 0, stdout: `${JSON.stringify(res.body, null, 2)}\n`, stderr: '' };
+      const letter = isRecord(res.body.deadLetter) ? (res.body.deadLetter as unknown as DeadLetter) : undefined;
+      const where = letter ? `: ${letter.event} delivered to ${letter.endpoint}` : ': delivered';
+      const attempts = typeof res.body.attempts === 'number' ? ` (attempts ${res.body.attempts})` : '';
+      return { exitCode: 0, stdout: `replayed ${id}${where}${attempts}\n`, stderr: '' };
+    }
+    if (res.status === 404) {
+      return { exitCode: 1, stdout: '', stderr: `error: unknown dead letter ${id}\n` };
+    }
+    if (res.status === 409) {
+      return { exitCode: 1, stdout: '', stderr: `error: dead letter ${id} is already resolved — the event landed\n` };
+    }
+    if (res.status === 502 && isRecord(res.body)) {
+      const detail = bodyError(res.body) ?? 'endpoint still did not accept the event';
+      const attempts = typeof res.body.attempts === 'number' ? ` (attempts ${res.body.attempts}, still pending)` : ' (still pending)';
+      return { exitCode: 1, stdout: '', stderr: `error: replay of ${id} failed: ${detail}${attempts}\n` };
+    }
+    return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+  }
+  // Batch: the route always answers 200 with per-letter results; any
+  // failure makes the command exit 1 so scripts see the partial drain.
+  if (res.status !== 200 || !isRecord(res.body) || !Array.isArray(res.body.results)) {
+    return { exitCode: 1, stdout: '', stderr: `${apiError(res.status, res.body)}\n` };
+  }
+  const failed = typeof res.body.failed === 'number' ? res.body.failed : 0;
+  if (parsed.json) {
+    return { exitCode: failed > 0 ? 1 : 0, stdout: `${JSON.stringify(res.body, null, 2)}\n`, stderr: '' };
+  }
+  const attempted = typeof res.body.attempted === 'number' ? res.body.attempted : 0;
+  if (attempted === 0) return { exitCode: 0, stdout: 'No pending dead letters to replay.\n', stderr: '' };
+  const delivered = typeof res.body.delivered === 'number' ? res.body.delivered : 0;
+  const pending = typeof res.body.pending === 'number' ? `, ${res.body.pending} pending` : '';
+  const more = res.body.moreMayRemain === true ? ' (more may remain — run again)' : '';
+  const lines = (res.body.results as Array<Record<string, unknown>>).map((r) =>
+    r.ok === true
+      ? `delivered ${String(r.id)}  ${String(r.event)}  ->  ${truncate(String(r.endpoint), 48)} (attempts ${String(r.attempts)})`
+      : `FAILED ${String(r.id)}  ${String(r.event)}  ->  ${truncate(String(r.endpoint), 48)}: ${truncate(String(r.error ?? 'delivery failed'), 80)} (attempts ${String(r.attempts)})`,
+  );
+  return {
+    exitCode: failed > 0 ? 1 : 0,
+    stdout: `replayed ${attempted}: ${delivered} delivered, ${failed} failed${pending}${more}\n${lines.join('\n')}\n`,
+    stderr: '',
+  };
+}
+
 /** Run one CLI invocation against a transport. Never throws for API or usage errors. */
 export async function runCli(
   client: CliTransport,
@@ -603,6 +765,10 @@ export async function runCli(
       return runAudit(client, parsed);
     case 'policy':
       return runPolicy(client, parsed);
+    case 'dead-letters':
+      return runDeadLetters(client, parsed);
+    case 'replay':
+      return runReplay(client, parsed);
     default:
       return { exitCode: 2, stdout: '', stderr: `error: unknown command ${parsed.command}\n${USAGE}\n` };
   }

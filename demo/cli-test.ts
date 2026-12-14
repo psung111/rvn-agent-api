@@ -1,7 +1,8 @@
 /**
- * cli-test: checks for the operator CLI (v0.52.0, slice 2 — audit-chain
- * verification and policy read/set, on top of the v0.51.0 hold workflow:
- * pending / approve / deny).
+ * cli-test: checks for the operator CLI (v0.60.0 — webhook dead-letter
+ * listing and replay, on top of audit-chain verification and policy
+ * read/set v0.52.0 and the v0.51.0 hold workflow: pending / approve /
+ * deny).
  *
  *   pnpm test:cli
  *
@@ -14,7 +15,9 @@
  * audit command incl. server-invalid, locally-broken, empty-chain, and
  * malformed-entry cases plus --limit parsing; policy get formatting and
  * policy set read-modify-write incl. every value shape, unknown fields,
- * bad integers, clearing optional fields, and server 400s.
+ * bad integers, clearing optional fields, and server 400s; dead-letters
+ * listing (empty, --resolved, --limit, --json, 401) and replay (single
+ * 200/502/404/409, batch clean/partial/empty, usage errors).
  *
  * Integration: boots the real API as a child process (MOCK_RVN=true),
  * then spawns the real CLI binary (`tsx src/cli.ts`) and asserts stdout,
@@ -23,11 +26,15 @@
  * intent (404), a two-approver quorum hold (202 partial, already-counted,
  * then executed), --json output, and an auth-on leg (keyless 401, a wrong
  * key never echoed, operator key works) — plus audit on a live chain and
- * policy get/set round-tripping a real policy.
+ * policy get/set round-tripping a real policy, and a dead-letter leg: an
+ * API whose webhook endpoint starts down persists letters, the CLI lists
+ * them, a replay while down fails, and once a stub receiver is up
+ * `replay --all` drains them (resolved letters then 409 on re-replay).
  *
  * Nothing touches the network: the API is localhost-only.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { parseArgs, runCli, type CliTransport } from '../src/cli/commands.js';
 import { makeChainedEntry, type AuditEntry } from '../src/audit.js';
@@ -40,6 +47,9 @@ const API1_PORT = 3130;
 const API2_PORT = 3131;
 const API1 = `http://127.0.0.1:${API1_PORT}`;
 const API2 = `http://127.0.0.1:${API2_PORT}`;
+const API3_PORT = 3132;
+const API3 = `http://127.0.0.1:${API3_PORT}`;
+const HOOK_PORT = 3199;
 const OPERATOR_KEY = 'rvn_operator-testkey-0123456789abcdef';
 const STRANGER = 'mtest1stranger000001xxxxxxxxxxxx';
 const NOW = Date.now();
@@ -423,9 +433,184 @@ async function main() {
   check('policy get with an extra positional: exit 2',
     extraPos.exitCode === 2 && extraPos.stderr.includes('exactly one agent id'), extraPos);
 
+
+  // ================= dead letters / replay (fake) =================
+  const LETTER = {
+    id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    event: 'intent.executed',
+    endpoint: 'http://127.0.0.1:9999/hook',
+    payload: { agentId: 'agent-1', intentId: '11111111-2222-3333-4444-555555555555' },
+    attempts: 2,
+    lastError: 'HTTP 500',
+    createdAtMs: NOW - 60000,
+    updatedAtMs: NOW - 60000,
+    replayCount: 0,
+  };
+  const RESOLVED_LETTER = { ...LETTER, id: 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff', resolvedAtMs: NOW - 30000, replayCount: 1 };
+  check('parseArgs: --resolved / --all captured',
+    parseArgs(['dead-letters', '--resolved'], {}).resolved === true &&
+    parseArgs(['replay', '--all'], {}).all === true);
+  let dlPath = '';
+  const dlFake = new FakeTransport((method, path) => {
+    dlPath = path;
+    return { status: 200, body: { deadLetters: [LETTER], pending: 1 } };
+  });
+  const dlListed = await runCli(dlFake, ['dead-letters'], {});
+  check('dead-letters lists a pending letter: id, event, endpoint, agent, attempts, last error',
+    dlListed.exitCode === 0 &&
+    dlPath === '/v1/webhooks/dead-letters?limit=50' &&
+    dlListed.stdout.includes('1 dead letter(s) shown, 1 pending:') &&
+    dlListed.stdout.includes(LETTER.id) &&
+    dlListed.stdout.includes('intent.executed') &&
+    dlListed.stdout.includes('agent agent-1') &&
+    dlListed.stdout.includes('attempts 2') &&
+    dlListed.stdout.includes('pending for ') &&
+    dlListed.stdout.includes('last error: HTTP 500'),
+    dlListed);
+  const dlResolved = new FakeTransport((method, path) => {
+    dlPath = path;
+    return { status: 200, body: { deadLetters: [RESOLVED_LETTER], pending: 0 } };
+  });
+  const dlResolvedOut = await runCli(dlResolved, ['dead-letters', '--resolved', '--limit', '5'], {});
+  check('dead-letters --resolved --limit 5: query carries both, resolved state shown',
+    dlResolvedOut.exitCode === 0 &&
+    dlPath === '/v1/webhooks/dead-letters?limit=5&includeResolved=true' &&
+    dlResolvedOut.stdout.includes('resolved ') &&
+    dlResolvedOut.stdout.includes('replays 1'),
+    { dlResolvedOut, dlPath });
+  const dlEmpty = new FakeTransport(() => ({ status: 200, body: { deadLetters: [], pending: 0 } }));
+  const dlEmptyOut = await runCli(dlEmpty, ['dead-letters'], {});
+  check('dead-letters empty: "No pending dead letters.", exit 0',
+    dlEmptyOut.exitCode === 0 && dlEmptyOut.stdout.trim() === 'No pending dead letters.', dlEmptyOut);
+  const dlEmptyResolved = await runCli(dlEmpty, ['dead-letters', '--resolved'], {});
+  check('dead-letters --resolved empty: "No dead letters.", exit 0',
+    dlEmptyResolved.exitCode === 0 && dlEmptyResolved.stdout.trim() === 'No dead letters.', dlEmptyResolved);
+  const dlJson = await runCli(dlFake, ['dead-letters', '--json'], {});
+  check('dead-letters --json prints the raw body',
+    dlJson.exitCode === 0 && (JSON.parse(dlJson.stdout) as { pending: number }).pending === 1, dlJson);
+  const dl401 = await runCli(authFail, ['dead-letters'], {});
+  check('dead-letters 401: exit 1, auth hint',
+    dl401.exitCode === 1 && dl401.stderr.includes('authentication failed (401)'), dl401);
+  const dlPositional = await runCli(dlFake, ['dead-letters', 'extra'], {});
+  check('dead-letters with a positional: exit 2',
+    dlPositional.exitCode === 2 && dlPositional.stderr.includes('takes no arguments'), dlPositional);
+
+  let replayPath = '';
+  let replayBody: unknown;
+  const replayOk = new FakeTransport((method, path, body) => {
+    replayPath = path;
+    replayBody = body;
+    return { status: 200, body: { delivered: true, attempts: 3, deadLetter: { ...LETTER, resolvedAtMs: NOW } } };
+  });
+  const replayed = await runCli(replayOk, ['replay', LETTER.id], {});
+  check('replay <id> 200: delivered to the endpoint with attempts, exit 0',
+    replayed.exitCode === 0 &&
+    replayPath === `/v1/webhooks/dead-letters/${LETTER.id}/replay` &&
+    JSON.stringify(replayBody) === '{}' &&
+    replayed.stdout.trim() ===
+      `replayed ${LETTER.id}: intent.executed delivered to http://127.0.0.1:9999/hook (attempts 3)`,
+    replayed);
+  const replayJson = await runCli(replayOk, ['replay', LETTER.id, '--json'], {});
+  check('replay <id> --json prints the raw body',
+    replayJson.exitCode === 0 && (JSON.parse(replayJson.stdout) as { delivered: boolean }).delivered === true,
+    replayJson);
+  const replay502 = new FakeTransport(() => ({
+    status: 502,
+    body: { error: 'endpoint still did not accept the event: HTTP 500', delivered: false, attempts: 4, deadLetter: LETTER },
+  }));
+  const replayFailed = await runCli(replay502, ['replay', LETTER.id], {});
+  check('replay <id> 502: exit 1, still pending with attempts named',
+    replayFailed.exitCode === 1 &&
+    replayFailed.stderr.includes('still did not accept') &&
+    replayFailed.stderr.includes('(attempts 4, still pending)'),
+    replayFailed);
+  const replay404 = new FakeTransport(() => ({ status: 404, body: { error: 'unknown dead letter' } }));
+  const replayMissing = await runCli(replay404, ['replay', 'nope'], {});
+  check('replay 404: "unknown dead letter", exit 1',
+    replayMissing.exitCode === 1 && replayMissing.stderr.trim() === 'error: unknown dead letter nope', replayMissing);
+  const replay409 = new FakeTransport(() => ({ status: 409, body: { error: 'dead letter already resolved — the event landed' } }));
+  const replayResolved = await runCli(replay409, ['replay', LETTER.id], {});
+  check('replay 409: already resolved, exit 1',
+    replayResolved.exitCode === 1 && replayResolved.stderr.includes('already resolved'), replayResolved);
+  const replay403 = new FakeTransport(() => ({ status: 403, body: { error: "cannot replay another agent's dead letter" } }));
+  const replayForeign = await runCli(replay403, ['replay', LETTER.id], {});
+  check('replay 403: surfaces the server error, exit 1',
+    replayForeign.exitCode === 1 && replayForeign.stderr.includes("another agent's dead letter"), replayForeign);
+
+  const batchOk = new FakeTransport((method, path, body) => {
+    replayPath = path;
+    replayBody = body;
+    return {
+      status: 200,
+      body: {
+        attempted: 2, delivered: 2, failed: 0, moreMayRemain: false, pending: 0,
+        results: [
+          { id: LETTER.id, event: 'intent.decided', endpoint: LETTER.endpoint, ok: true, attempts: 3 },
+          { id: RESOLVED_LETTER.id, event: 'intent.executed', endpoint: LETTER.endpoint, ok: true, attempts: 3 },
+        ],
+      },
+    };
+  });
+  const batchOut = await runCli(batchOk, ['replay', '--all', '--limit', '10'], {});
+  check('replay --all --limit 10: batch route + limit body, summary + lines, exit 0',
+    batchOut.exitCode === 0 &&
+    replayPath === '/v1/webhooks/dead-letters/replay' &&
+    JSON.stringify(replayBody) === '{"limit":10}' &&
+    batchOut.stdout.includes('replayed 2: 2 delivered, 0 failed, 0 pending') &&
+    batchOut.stdout.includes(`delivered ${LETTER.id}`),
+    batchOut);
+  const batchPartial = new FakeTransport(() => ({
+    status: 200,
+    body: {
+      attempted: 2, delivered: 1, failed: 1, moreMayRemain: true, pending: 3,
+      results: [
+        { id: LETTER.id, event: 'intent.decided', endpoint: LETTER.endpoint, ok: true, attempts: 3 },
+        { id: RESOLVED_LETTER.id, event: 'intent.executed', endpoint: LETTER.endpoint, ok: false, attempts: 4, error: 'HTTP 500' },
+      ],
+    },
+  }));
+  const batchPartialOut = await runCli(batchPartial, ['replay', '--all'], {});
+  check('replay --all partial: FAILED line, more-may-remain, exit 1',
+    batchPartialOut.exitCode === 1 &&
+    batchPartialOut.stdout.includes('replayed 2: 1 delivered, 1 failed, 3 pending (more may remain — run again)') &&
+    batchPartialOut.stdout.includes(`FAILED ${RESOLVED_LETTER.id}`) &&
+    batchPartialOut.stdout.includes('HTTP 500'),
+    batchPartialOut);
+  const batchPartialJson = await runCli(batchPartial, ['replay', '--all', '--json'], {});
+  check('replay --all --json partial: raw body on stdout, still exit 1',
+    batchPartialJson.exitCode === 1 &&
+    (JSON.parse(batchPartialJson.stdout) as { failed: number }).failed === 1,
+    batchPartialJson);
+  const batchEmpty = new FakeTransport(() => ({
+    status: 200,
+    body: { attempted: 0, delivered: 0, failed: 0, moreMayRemain: false, pending: 0, results: [] },
+  }));
+  const batchEmptyOut = await runCli(batchEmpty, ['replay', '--all'], {});
+  check('replay --all with nothing pending: says so, exit 0',
+    batchEmptyOut.exitCode === 0 && batchEmptyOut.stdout.trim() === 'No pending dead letters to replay.',
+    batchEmptyOut);
+  const replayNoId = await runCli(replayOk, ['replay'], {});
+  check('replay with no id and no --all: exit 2',
+    replayNoId.exitCode === 2 && replayNoId.stderr.includes('needs a dead-letter id or --all'), replayNoId);
+  const replayBoth = await runCli(replayOk, ['replay', LETTER.id, '--all'], {});
+  check('replay with id and --all: exit 2',
+    replayBoth.exitCode === 2 && replayBoth.stderr.includes('not both'), replayBoth);
+  const replayTwo = await runCli(replayOk, ['replay', 'a', 'b'], {});
+  check('replay with two ids: exit 2',
+    replayTwo.exitCode === 2 && replayTwo.stderr.includes('exactly one dead-letter id'), replayTwo);
+  const replayLimitId = await runCli(replayOk, ['replay', LETTER.id, '--limit', '5'], {});
+  check('replay <id> with --limit: exit 2',
+    replayLimitId.exitCode === 2 && replayLimitId.stderr.includes('--limit only applies to replay --all'),
+    replayLimitId);
+  const replayLimitBig = await runCli(replayOk, ['replay', '--all', '--limit', '201'], {});
+  check('replay --all --limit 201: exit 2',
+    replayLimitBig.exitCode === 2 && replayLimitBig.stderr.includes('1..200'), replayLimitBig);
+
   // ================= booted-API integration =================
   let child1: ChildProcess | undefined;
   let child2: ChildProcess | undefined;
+  let child3: ChildProcess | undefined;
+  let receiver: Server | undefined;
   try {
     child1 = await bootApi(API1_PORT);
 
@@ -582,6 +767,77 @@ async function main() {
     check('CLI policy set with a bad field: exit 2, nothing sent',
       policyBadField.code === 2 && policyBadField.stderr.includes('unknown policy field bogus'), policyBadField);
 
+
+    // ================= dead-letter integration =================
+    // API3's webhook endpoint starts down: an ALLOW issue persists
+    // decided+executed dead letters. The CLI lists them, a single replay
+    // while down fails, then a stub receiver comes up and --all drains.
+    child3 = await bootApi(API3_PORT, {
+      RVN_WEBHOOK_URL: `http://127.0.0.1:${HOOK_PORT}/hook`,
+      RVN_WEBHOOK_MAX_ATTEMPTS: '1',
+    });
+    const dlEmptyCli = await cli(['--api', API3, 'dead-letters']);
+    check('CLI dead-letters on a fresh API: none pending, exit 0',
+      dlEmptyCli.code === 0 && dlEmptyCli.stdout.trim() === 'No pending dead letters.', dlEmptyCli);
+    const address3 = (await get(API3, '/v1/wallet/address/agent-1')).json?.address as string;
+    const basePolicy3 = await get(API3, '/v1/policies/agent-1');
+    await put(API3, '/v1/policies/agent-1', { ...basePolicy3.json, agentId: 'agent-1', allowedDestinations: [address3] });
+    const issued3 = await post(API3, '/v1/assets/issue', { name: 'HOOKCOIN', qty: '1000', toAddress: address3 });
+    check('API3 issue ALLOWs (webhook endpoint down)', issued3.status === 200, issued3);
+    const dlListedCli = await cli(['--api', API3, 'dead-letters']);
+    check('CLI dead-letters lists the decided+executed letters, 2 pending',
+      dlListedCli.code === 0 &&
+      dlListedCli.stdout.includes('2 dead letter(s) shown, 2 pending:') &&
+      dlListedCli.stdout.includes('intent.decided') &&
+      dlListedCli.stdout.includes('intent.executed'),
+      dlListedCli);
+    const dlJsonCli = await cli(['--api', API3, 'dead-letters', '--json']);
+    const dlBody = JSON.parse(dlJsonCli.stdout) as { deadLetters: Array<{ id: string; event: string }>; pending: number };
+    check('CLI dead-letters --json parses, 2 letters, 2 pending',
+      dlJsonCli.code === 0 && dlBody.deadLetters.length === 2 && dlBody.pending === 2, dlJsonCli);
+    const letterId = dlBody.deadLetters[0]!.id;
+    const replayDownCli = await cli(['--api', API3, 'replay', letterId]);
+    check('CLI replay while the endpoint is down: exit 1, still pending',
+      replayDownCli.code === 1 && replayDownCli.stderr.includes('still pending'), replayDownCli);
+    const replayUnknownCli = await cli(['--api', API3, 'replay', 'no-such-letter']);
+    check('CLI replay of an unknown letter: 404, exit 1',
+      replayUnknownCli.code === 1 && replayUnknownCli.stderr.includes('unknown dead letter no-such-letter'),
+      replayUnknownCli);
+
+    const received: string[] = [];
+    receiver = createServer((req, res) => {
+      let data = '';
+      req.on('data', (d) => { data += String(d); });
+      req.on('end', () => {
+        received.push(data);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => receiver!.listen(HOOK_PORT, '127.0.0.1', resolve));
+    const replayAllCli = await cli(['--api', API3, 'replay', '--all']);
+    check('CLI replay --all drains both letters once the endpoint is up, exit 0',
+      replayAllCli.code === 0 &&
+      replayAllCli.stdout.includes('replayed 2: 2 delivered, 0 failed, 0 pending') &&
+      received.length === 2,
+      { replayAllCli, received: received.length });
+    const dlAfterCli = await cli(['--api', API3, 'dead-letters']);
+    check('CLI dead-letters empty after the drain',
+      dlAfterCli.code === 0 && dlAfterCli.stdout.trim() === 'No pending dead letters.', dlAfterCli);
+    const dlResolvedCli = await cli(['--api', API3, 'dead-letters', '--resolved']);
+    check('CLI dead-letters --resolved shows both recovered letters',
+      dlResolvedCli.code === 0 &&
+      dlResolvedCli.stdout.includes('2 dead letter(s) shown, 0 pending:') &&
+      dlResolvedCli.stdout.includes('resolved '),
+      dlResolvedCli);
+    const replayResolvedCli = await cli(['--api', API3, 'replay', letterId]);
+    check('CLI replay of a resolved letter: 409, exit 1',
+      replayResolvedCli.code === 1 && replayResolvedCli.stderr.includes('already resolved'), replayResolvedCli);
+    const replayAllEmptyCli = await cli(['--api', API3, 'replay', '--all']);
+    check('CLI replay --all with nothing pending: exit 0',
+      replayAllEmptyCli.code === 0 && replayAllEmptyCli.stdout.trim() === 'No pending dead letters to replay.',
+      replayAllEmptyCli);
+
     // ================= auth-on leg =================
     child2 = await bootApi(API2_PORT, {
       RVN_AUTH_ENABLED: 'true',
@@ -613,6 +869,17 @@ async function main() {
       operatorAudit.code === 0 &&
       /^audit chain valid: \d+ entries \(seq 0–\d+\), head [0-9a-f]{12}…$/.test(operatorAudit.stdout.trim()),
       operatorAudit);
+    const keylessDeadLetters = await cli(['--api', API2, 'dead-letters']);
+    check('auth-on: keyless dead-letters 401s, exit 1',
+      keylessDeadLetters.code === 1 && keylessDeadLetters.stderr.includes('authentication failed (401)'),
+      keylessDeadLetters);
+    const keylessReplay = await cli(['--api', API2, 'replay', '--all']);
+    check('auth-on: keyless replay --all 401s, exit 1',
+      keylessReplay.code === 1 && keylessReplay.stderr.includes('authentication failed (401)'), keylessReplay);
+    const operatorDeadLetters = await cli(['--api', API2, '--key', OPERATOR_KEY, 'dead-letters']);
+    check('auth-on: operator key dead-letters works, none pending',
+      operatorDeadLetters.code === 0 && operatorDeadLetters.stdout.trim() === 'No pending dead letters.',
+      operatorDeadLetters);
     const operatorPolicy = await cli(['--api', API2, '--key', OPERATOR_KEY, 'policy', 'get', 'agent-1']);
     check('auth-on: operator key policy get works, shows the default policy',
       operatorPolicy.code === 0 &&
@@ -627,6 +894,8 @@ async function main() {
   } finally {
     child1?.kill('SIGTERM');
     child2?.kill('SIGTERM');
+    child3?.kill('SIGTERM');
+    receiver?.close();
   }
 
   if (failures > 0) {

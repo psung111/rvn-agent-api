@@ -1,4 +1,60 @@
 # Changelog
+## 2026-12-14 — v0.60.0 (Operator CLI dead letters, item complete)
+
+- Operator CLI dead letters: recovering a missed webhook is now
+  one-liners like the rest of the operator surface, instead of
+  hand-rolled curl against the v0.58.0 dead-letter routes. New
+  `dead-letters [--resolved] [--limit n]` — pending letters newest
+  first (`--resolved` also shows letters a replay already landed,
+  `--limit` default 50, max 500), each row naming the event, endpoint,
+  agent, intent, attempts, replay count, how long it has been pending
+  (or when it resolved), and the last error, with the pending total in
+  the header; an empty list says so plainly. New `replay <id>` —
+  re-sends one letter's stored payload: a landed replay prints the
+  event, endpoint and attempt count (exit 0), a still-refusing endpoint
+  is exit 1 with the server's error, attempts, and still-pending named,
+  an unknown id is 404, an already-resolved letter is 409 (never
+  duplicated), and another agent's letter under a per-agent key
+  surfaces the server's 403. New `replay --all [--limit n]` —
+  batch-drains pending letters oldest first (limit max 200, validated
+  client-side), prints a `replayed N: X delivered, Y failed, Z pending`
+  summary (with a more-may-remain hint) plus one delivered/FAILED line
+  per letter, and exits 1 when any letter failed so a script can tell a
+  clean drain from a partial one; nothing pending says so, exit 0.
+  `--json` prints the raw API response for all three forms (a partial
+  batch still exits 1). Usage errors — an id together with `--all`,
+  `--limit` on a single replay, a batch limit over 200, stray
+  positionals — are exit 2 before any request is sent; the API key
+  rides the existing Bearer transport and is never printed.
+- No new route or tool: the CLI is a client of the existing REST
+  surface, so the OpenAPI spec is unchanged (the drift test covers it).
+  `initialize` now reports server version 0.60.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README "Operator
+  CLI" section gained the dead-letter commands.
+- New checks: `pnpm test:cli` extended (now 139 checks — fake-transport
+  units: listing shape/query/empty states/--json/401, single replay
+  200/502/404/409/403, batch clean/partial/empty/more-may-remain with
+  exit codes, and every usage error; plus a booted-API leg whose
+  webhook endpoint starts down — an ALLOW issue persists
+  decided+executed letters, the CLI lists them, a single replay fails
+  while down, an unknown id 404s, a stub receiver then lets
+  `replay --all` drain both letters, `--resolved` lists them, a
+  re-replay 409s, and an empty `--all` exits 0 — and auth-on keyless
+  dead-letters/replay 401s with an operator-key listing). `pnpm build`
+  clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit
+  chain valid), `pnpm mcp-smoke` all green, and all 44 `demo/*-test.ts`
+  suites swept individually, exit 0 each, plus `pnpm test:langchain`
+  ALL GREEN.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content. No local Postgres on this VM, so the Postgres
+  live legs were skipped, as in recent sessions; the slice needs no
+  migration and touches no server code beyond the version strings.
+- The operator CLI dead-letters item is complete; the backlog still
+  holds four items, so none were appended. The next top item is
+  scheduled dead-letter auto-replay.
 ## 2026-12-13 — v0.59.0 (Intent history query, item complete)
 
 - Intent history query: `GET /v1/intents` lists past intents with

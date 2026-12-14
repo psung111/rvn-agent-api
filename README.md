@@ -103,7 +103,8 @@ whole product.
 ## Operator CLI
 
 The everyday operator jobs — list pending holds, approve or deny one,
-verify the audit chain, read or change a policy — are one-liners instead
+verify the audit chain, read or change a policy, recover a missed webhook
+— are one-liners instead
 of hand-rolled curl (`pnpm cli`, stdlib-only, talks to the REST API over
 HTTP; `src/cli.ts`, tested by `pnpm test:cli`):
 
@@ -116,6 +117,10 @@ pnpm cli audit                                     # verify the audit chain
 pnpm cli audit --limit 200                         # verify the last 200 entries
 pnpm cli policy get agent-1                        # show an agent's policy
 pnpm cli policy set agent-1 decisionTtlSeconds=300 # change fields, PUT back
+pnpm cli dead-letters                              # webhook deliveries that exhausted retries
+pnpm cli dead-letters --resolved                   # include letters a replay already landed
+pnpm cli replay <dead-letter-id>                   # re-send one letter to its endpoint
+pnpm cli replay --all                              # drain pending letters, oldest first
 ```
 
 Flags: `--api <url>` (default `$RVN_API_URL` or `http://127.0.0.1:3001`),
@@ -130,8 +135,15 @@ verifies); either failing is exit 1 with the broken seq named. `policy
 set` is read-modify-write — it GETs the live policy, applies the
 `field=value` overrides (integers, comma-separated or JSON lists, a JSON
 object for `rateLimitKindLimits`, an empty value clears an optional
-field), and PUTs the merged policy back. Exit codes: 0 done, 1 the API
-answered with an error or could not be reached, 2 usage error.
+field), and PUTs the merged policy back. `dead-letters` lists pending
+webhook dead letters newest first (`--resolved` also shows recovered
+letters, `--limit` caps the rows); `replay <id>` re-sends one letter's
+stored payload (a still-refusing endpoint is exit 1 with the letter left
+pending, an already-resolved letter is a 409), and `replay --all`
+batch-drains pending letters oldest first (`--limit`, max 200), printing
+every per-letter outcome and exiting 1 when any letter failed, so a
+script can tell a clean drain from a partial one. Exit codes: 0 done, 1
+the API answered with an error or could not be reached, 2 usage error.
 
 ## OpenAPI contract
 

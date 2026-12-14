@@ -1952,11 +1952,28 @@ and logs the result in CHANGELOG.md.
   (41 tools, client + tool history shape); demo, mcp-smoke, and every
   `test:*` suite still green. The next top item is operator CLI dead
   letters.
-- [ ] **Operator CLI dead letters** — the CLI covers holds, audit and
-  policy, but recovering a missed webhook still means hand-rolled curl
-  against the dead-letter routes. Add `dead-letters [--resolved]` and
-  `replay <id|--all>` commands so the recovery flow is one-liners like
-  the rest of the operator surface.
+- [x] 2026-12-14 — v0.60.0 Operator CLI dead letters (item complete):
+  `dead-letters [--resolved] [--limit n]` lists webhook dead letters
+  (pending newest first; `--resolved` also shows recovered letters) with
+  event, endpoint, agent/intent, attempts, replay count, pending/resolved
+  age and last error, plus the pending total; `replay <id>` re-sends one
+  letter (200 delivered, 502 still-refused with attempts and still-pending
+  named, 404 unknown, 409 already-resolved, 403 foreign agent under auth)
+  and `replay --all [--limit n]` batch-drains pending letters oldest
+  first (limit max 200), printing every per-letter outcome and exiting 1
+  when any letter failed so scripts can tell a clean drain from a partial
+  one; `--json` prints the raw response (batch partial failures still
+  exit 1). Usage errors (id plus `--all`, `--limit` on a single replay,
+  limit over 200, stray positionals) are exit 2 before any request. No
+  new route or tool — the CLI is a client of the v0.58.0 dead-letter
+  routes, so the OpenAPI spec is unchanged. Verified by extending
+  `pnpm test:cli` (now 139 checks: fake-transport units for every status
+  path plus a booted-API leg whose webhook endpoint starts down —
+  decided+executed letters listed, single replay fails while down, a stub
+  receiver then lets `replay --all` drain both, resolved letters list and
+  409 on re-replay — and auth-on keyless 401s / operator-key listing);
+  demo, mcp-smoke, and every `test:*` suite still green. The next top
+  item is scheduled dead-letter auto-replay.
 - [ ] **Scheduled dead-letter auto-replay** — replay is manual today: an
   endpoint that recovers at 3am waits for an operator. Add an opt-in
   sweep (env-configured interval + max age) that replays pending
