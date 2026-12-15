@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-15 — v0.61.0 (Scheduled dead-letter auto-replay, item complete)
+
+- Scheduled dead-letter auto-replay: a webhook endpoint that recovers
+  at 3am no longer waits for an operator. New
+  `src/webhooks/auto-replay.ts` — an opt-in sweep enabled only when
+  `RVN_WEBHOOK_AUTO_REPLAY_INTERVAL_MS` is set to a valid interval
+  (1000..3600000; unset, zero, or malformed disables it, so a typo
+  never silently enables or retimes background resends). Each sweep
+  replays pending letters oldest-first through the exact same
+  `replayDeadLetter` path as the manual routes — same stored payload,
+  same `x-rvn-replay` header, same current-secret signing, audited as
+  `WEBHOOK_DELIVERY` / `WEBHOOK_DELIVERY_FAILED` with `replay: true`
+  plus an `autoReplay: true` marker so an operator can tell who (or
+  what) resent it, and metrics count the recovery like any replay.
+  Guards against hammering a still-down endpoint: a per-letter
+  cooldown (`RVN_WEBHOOK_AUTO_REPLAY_COOLDOWN_MS`, default 300000,
+  counted from creation or the last replay, whichever is later), one
+  probe per down endpoint per sweep (after a letter to an endpoint
+  fails, that endpoint's remaining letters are skipped for the sweep
+  with their cooldowns untouched), a batch limit
+  (`RVN_WEBHOOK_AUTO_REPLAY_BATCH_LIMIT`, default 50, max 200 —
+  ineligible letters never consume it, so a cooling-down or too-old
+  queue head cannot starve eligible letters behind it), and a max age
+  (`RVN_WEBHOOK_AUTO_REPLAY_MAX_AGE_MS`, default 604800000 = 7 days)
+  past which a letter is left pending for manual replay instead of
+  being resent automatically — auto-replay never drops a letter.
+  Sweeps never overlap (a slow sweep skips the next tick), run once at
+  boot so letters persisted before a restart are picked up subject to
+  the same cooldown, and examine up to the store's 500-letter pending
+  window. `/v1/health` reports the config under
+  `webhooks.autoReplay`; `.env.example` documents the knobs.
+- No new route or tool: the sweep is server-side over the v0.58.0
+  dead-letter surface, so the OpenAPI spec is unchanged (the drift
+  test covers it) and the MCP/LangChain counts are unchanged.
+  `initialize` now reports server version 0.61.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README "Webhooks"
+  section gained the auto-replay paragraph. The mcp-smoke and
+  mcp-auth version assertions moved to 0.61.0 with it.
+- New checks: `pnpm test:auto-replay` (`demo/auto-replay-test.ts`, 31
+  checks — config units: unset/zero/negative/too-small/too-large/
+  malformed intervals all disable, defaults fill the other knobs,
+  malformed knobs fall back while the sweep stays enabled; eligibility
+  boundaries: cooldown from creation and from last replay, inclusive
+  cooldown and max-age boundaries, resolved never eligible; sweep
+  units: oldest-first under the batch limit with skip accounting, one
+  probe per down endpoint while other endpoints still replay, a
+  throwing replay counted as a failure without aborting, empty sweep;
+  plus a booted-API leg whose stub receiver starts down — health
+  reports the config, an ALLOW issue dead-letters decided+executed,
+  only the oldest letter is probed while down, both letters resolve
+  by auto-replay alone once the receiver recovers with stored
+  payloads unchanged and audit entries marked `autoReplay`, chain
+  valid — and a second API without the interval reporting the sweep
+  disabled). `pnpm build` clean, `pnpm demo` green
+  (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit chain valid),
+  `pnpm mcp-smoke` all green (161 checks, fresh API), and all 45
+  `demo/*-test.ts` suites swept individually, exit 0 each, plus
+  `pnpm test:langchain` ALL GREEN.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:auto-replay` script.
+  No local Postgres on this VM, so the Postgres live legs were
+  skipped, as in recent sessions; the slice needs no migration and
+  reads pending letters through the existing `deadLetters.pending`
+  seam. One harness note: the first mcp-smoke run failed only the two
+  hardcoded version assertions (still 0.60.0), and the immediate
+  re-run against the same API failed on rate-limit/funding state the
+  first run had spent — both harness issues, green against a fresh
+  API with the assertions updated.
+- The scheduled dead-letter auto-replay item is complete; the backlog
+  still holds three items, so none were appended. The next top item
+  is approver activity stats.
 ## 2026-12-14 — v0.60.0 (Operator CLI dead letters, item complete)
 
 - Operator CLI dead letters: recovering a missed webhook is now

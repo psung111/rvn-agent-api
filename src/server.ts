@@ -80,6 +80,10 @@ import {
 import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
 import { webhookDispatcherFromEnv, type WebhookEvent } from './webhooks/dispatcher.js';
 import { newDeadLetter, type WebhookDeadLetter } from './webhooks/dead-letter.js';
+import {
+  checkDeadLetterAutoReplay,
+  deadLetterAutoReplayConfigFromEnv,
+} from './webhooks/auto-replay.js';
 import { parseCallbackData, formatResolvedMessage, formatHoldExpiredMessage, type CallbackAction } from './approvals/callbacks.js';
 import { TelegramApi } from './approvals/telegram-api.js';
 import { MockRvnNode } from './rvn/mock.js';
@@ -121,6 +125,11 @@ const holdAging = holdAgingConfigFromEnv();
 // list only ever holds actionable intents. The deadline is the decision's
 // own expiresAtMs, so the only config is the sweep interval.
 const holdExpiry = holdExpiryConfigFromEnv();
+// Dead-letter auto-replay (v0.61.0): opt-in sweep that replays pending
+// webhook dead letters oldest-first (per-letter cooldown, max age, one
+// probe per down endpoint per sweep); disabled unless
+// RVN_WEBHOOK_AUTO_REPLAY_INTERVAL_MS is set to a valid interval.
+const deadLetterAutoReplay = deadLetterAutoReplayConfigFromEnv();
 // Policy history (v0.35.0): superseded versions kept per agent, so a bad
 // change is one rollback call to undo. The '*' default is never archived.
 const policyHistoryLimit = policyHistoryLimitFromEnv();
@@ -214,6 +223,13 @@ async function main() {
   );
   app.log.info(
     `hold expiry: check every ${holdExpiry.checkIntervalMs}ms (expired holds resolve as DENY with DECISION_EXPIRED)`,
+  );
+  app.log.info(
+    deadLetterAutoReplay.enabled
+      ? `dead-letter auto-replay: every ${deadLetterAutoReplay.intervalMs}ms, ` +
+          `cooldown ${deadLetterAutoReplay.cooldownMs}ms, max age ${deadLetterAutoReplay.maxAgeMs}ms, ` +
+          `up to ${deadLetterAutoReplay.batchLimit} letter(s) per sweep`
+      : 'dead-letter auto-replay: disabled (set RVN_WEBHOOK_AUTO_REPLAY_INTERVAL_MS to replay pending webhook dead letters automatically)',
   );
   app.log.info(
     auth.enabled
@@ -515,6 +531,7 @@ async function main() {
    */
   const replayDeadLetter = async (
     letter: WebhookDeadLetter,
+    options: { auto?: boolean } = {},
   ): Promise<{ ok: boolean; attempts: number; error?: string; letter: WebhookDeadLetter }> => {
     const outcome = await webhookDispatcher.replay(letter.endpoint, letter.payload);
     const updated = (await store.deadLetters.markReplay(letter.id, {
@@ -531,6 +548,9 @@ async function main() {
         event: letter.event,
         endpoint: letter.endpoint,
         replay: true,
+        // Auto-replay audits exactly like a manual replay, plus this
+        // marker so an operator can tell who (or what) resent it.
+        ...(options.auto ? { autoReplay: true } : {}),
         deadLetterId: letter.id,
         attempts: outcome.attempts,
         ...(outcome.ok ? {} : { error: outcome.error ?? 'endpoint did not accept the replay after retries' }),
@@ -1182,6 +1202,14 @@ async function main() {
         retry: webhookDispatcher.retryOptions,
         // Deliveries that exhausted retries and await replay (v0.58.0).
         deadLetters: pendingDeadLetters,
+        // Scheduled auto-replay of those letters (v0.61.0); opt-in.
+        autoReplay: {
+          enabled: deadLetterAutoReplay.enabled,
+          intervalMs: deadLetterAutoReplay.intervalMs,
+          cooldownMs: deadLetterAutoReplay.cooldownMs,
+          maxAgeMs: deadLetterAutoReplay.maxAgeMs,
+          batchLimit: deadLetterAutoReplay.batchLimit,
+        },
       },
       // IPFS metadata verification (v0.53.0): whether issue intents'
       // ipfs hashes are verified against a gateway at submit/simulate
@@ -2952,6 +2980,53 @@ async function main() {
   // Sweep once at boot: holds that aged while the server was down alert
   // promptly instead of waiting a full interval.
   void checkHoldAgingOnce();
+
+  /**
+   * Dead-letter auto-replay sweep (v0.61.0): when enabled, replay
+   * pending webhook dead letters oldest-first through the same
+   * replayDeadLetter path as the manual routes, so a recovered
+   * endpoint heals without an operator. The eligibility guards
+   * (per-letter cooldown, max age, one probe per down endpoint per
+   * sweep, batch limit) live in src/webhooks/auto-replay.ts. Sweeps
+   * never overlap — a slow sweep (a down endpoint burning its retries)
+   * skips the next tick instead of racing itself — and a sweep failure
+   * is logged, never thrown into a request. Runs once at boot so
+   * letters persisted before a restart are picked up promptly, subject
+   * to the same cooldown.
+   */
+  if (deadLetterAutoReplay.enabled) {
+    let autoReplayRunning = false;
+    const checkDeadLetterAutoReplayOnce = async (): Promise<void> => {
+      if (autoReplayRunning) return;
+      autoReplayRunning = true;
+      try {
+        // Examine up to the store's 500-letter window; ineligible
+        // letters do not consume the batch limit, so a cooling-down
+        // queue head cannot starve eligible letters behind it.
+        const pending = await store.deadLetters.pending(500);
+        const result = await checkDeadLetterAutoReplay(deadLetterAutoReplay, {
+          pending,
+          replay: (letter) => replayDeadLetter(letter, { auto: true }),
+          log: (message) => app.log.warn(message),
+        });
+        if (result.attempted > 0) {
+          app.log.info(
+            `dead-letter auto-replay: attempted ${result.attempted}, delivered ${result.delivered}, ` +
+              `failed ${result.failed} (${result.checked} pending examined)`,
+          );
+        }
+      } catch (err) {
+        app.log.error({ err }, 'dead-letter auto-replay check failed');
+      } finally {
+        autoReplayRunning = false;
+      }
+    };
+    const deadLetterAutoReplayTimer = setInterval(() => {
+      void checkDeadLetterAutoReplayOnce();
+    }, deadLetterAutoReplay.intervalMs);
+    deadLetterAutoReplayTimer.unref();
+    void checkDeadLetterAutoReplayOnce();
+  }
 
   // Mainnet guardrail (v0.40.0): refuse to boot against a mainnet chain
   // unless RVN_ALLOW_MAINNET=true is set explicitly. The check runs

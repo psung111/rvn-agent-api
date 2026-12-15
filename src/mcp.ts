@@ -1271,7 +1271,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.60.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.61.0' },
       });
     }
     case 'notifications/initialized':

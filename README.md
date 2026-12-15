@@ -659,6 +659,23 @@ audited like any delivery (`replay: true`), `/v1/health` reports
 key sees and replays only its own agent's letters. Verify with
 `pnpm test:dead-letters`.
 
+Scheduled auto-replay (v0.61.0): set
+`RVN_WEBHOOK_AUTO_REPLAY_INTERVAL_MS` (1000..3600000; unset, zero, or
+malformed disables it) and the API sweeps pending dead letters on that
+interval, oldest first, through the same replay path as the manual
+routes — audited identically plus `autoReplay: true` — so an endpoint
+that recovers overnight heals without an operator. Guards against
+hammering a still-down endpoint: a per-letter cooldown
+(`RVN_WEBHOOK_AUTO_REPLAY_COOLDOWN_MS`, default 300000, counted from
+creation or the last replay), one probe per down endpoint per sweep
+(the rest of that endpoint's letters wait for the next sweep), a batch
+limit per sweep (`RVN_WEBHOOK_AUTO_REPLAY_BATCH_LIMIT`, default 50, max
+200), and a max age (`RVN_WEBHOOK_AUTO_REPLAY_MAX_AGE_MS`, default
+604800000 = 7 days) past which a letter is left pending for manual
+replay instead of being resent automatically — auto-replay never drops
+a letter. `/v1/health` reports the sweep config under
+`webhooks.autoReplay`. Verify with `pnpm test:auto-replay`.
+
 ## Going live (testnet)
 
 1. Run `ravend` with `-server=1 -testnet=1`, let it sync.

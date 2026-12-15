@@ -1974,12 +1974,34 @@ and logs the result in CHANGELOG.md.
   409 on re-replay — and auth-on keyless 401s / operator-key listing);
   demo, mcp-smoke, and every `test:*` suite still green. The next top
   item is scheduled dead-letter auto-replay.
-- [ ] **Scheduled dead-letter auto-replay** — replay is manual today: an
-  endpoint that recovers at 3am waits for an operator. Add an opt-in
-  sweep (env-configured interval + max age) that replays pending
-  letters oldest-first with a per-letter cooldown, audited exactly like
-  a manual replay, so transient outages heal themselves without
-  hammering a still-down endpoint.
+- [x] 2026-12-15 — v0.61.0 Scheduled dead-letter auto-replay (item
+  complete): opt-in sweep in `src/webhooks/auto-replay.ts` — enabled
+  only when `RVN_WEBHOOK_AUTO_REPLAY_INTERVAL_MS` is a valid interval
+  (1000..3600000; unset/zero/malformed disables, so a typo never
+  silently enables background resends). Each sweep replays pending
+  letters oldest-first through the same `replayDeadLetter` path as the
+  manual routes, audited identically plus `autoReplay: true`. Guards:
+  per-letter cooldown (`RVN_WEBHOOK_AUTO_REPLAY_COOLDOWN_MS`, default
+  300000, from creation or last replay), max age
+  (`RVN_WEBHOOK_AUTO_REPLAY_MAX_AGE_MS`, default 7 days — older letters
+  stay pending for manual replay, never dropped), batch limit
+  (`RVN_WEBHOOK_AUTO_REPLAY_BATCH_LIMIT`, default 50, max 200;
+  ineligible letters never consume it, so a cooling-down queue head
+  cannot starve eligible letters), and one probe per down endpoint
+  per sweep (after a failure the endpoint's remaining letters wait for
+  the next sweep, cooldowns untouched). Sweeps never overlap and run
+  once at boot; `/v1/health` reports `webhooks.autoReplay`. No new
+  route or tool — the sweep is server-side over the v0.58.0 routes, so
+  the OpenAPI spec is unchanged. Verified with new
+  `pnpm test:auto-replay` (`demo/auto-replay-test.ts`, 31 checks:
+  config opt-in/fallbacks, eligibility boundaries, sweep ordering /
+  batch / endpoint-probe / throwing-replay units, plus a booted-API
+  leg whose receiver starts down — only the oldest letter is probed
+  while down, both resolve by auto-replay alone after recovery,
+  stored payloads unchanged, audit marked `autoReplay` — and a
+  disabled-by-default health leg); demo, mcp-smoke, and every
+  `test:*` suite still green. The next top item is approver activity
+  stats.
 - [ ] **Approver activity stats** — metrics count decisions and hold
   age, but not who resolved what: add per-approver counts (approvals,
   denies, median time-to-resolve, quorum contributions) over a window,
