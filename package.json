@@ -26,6 +26,7 @@
     "test:agent-wallets": "tsx demo/per-agent-ravend-wallet-test.ts",
     "test:anomaly": "tsx demo/anomaly-test.ts",
     "test:approvals": "tsx demo/approval-notify-test.ts",
+    "test:approver-stats": "tsx demo/approver-stats-test.ts",
     "test:archive": "tsx demo/archive-test.ts",
     "test:auth": "tsx demo/auth-test.ts",
     "test:auto-replay": "tsx demo/auto-replay-test.ts",
@@ -71,5 +72,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.61.0"
+  "version": "0.62.0"
 }

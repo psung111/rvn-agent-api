@@ -1,4 +1,71 @@
 # Changelog
+## 2026-12-16 — v0.62.0 (Approver activity stats, item complete)
+
+- Approver activity stats: who resolved what is now one read instead
+  of an audit-log scrape. New `GET /v1/approvers/stats?windowHours=`
+  (default 24, clamped 1..168 like the anomaly stats) reports
+  per-approver approvals, denies, quorum contributions, median
+  time-to-resolve, and last activity over the window, busiest first
+  (total desc, then name), with window totals — so an operator can
+  see whether approval duty is balanced or one person is the
+  bottleneck. New pure `computeApproverStats()` in
+  `src/ops/approver-stats.ts` aggregates the retained audit chain at
+  request time, like the ops metrics: an APPROVAL entry is one
+  recorded approval (a repeat quorum tap and a non-roster rejection
+  write no entry, so neither inflates a count), a DENIAL entry is one
+  owner deny, and an APPROVAL carrying `approvalsRequired > 1` is
+  additionally a quorum contribution. Archived slices are not counted
+  — once retention pruning removes entries, those resolutions leave
+  the stats — and `audit.entries` says how much chain the counts
+  cover. Time-to-resolve runs from the hold's DECISION
+  (REQUIRE_APPROVAL) entry to the resolution, with the hold lookup
+  spanning the whole retained chain so a hold raised before the
+  window but resolved inside it still contributes its full duration;
+  a resolution whose hold entry was pruned counts toward totals but
+  contributes no duration sample (median null when an approver has
+  none), and malformed approver detail counts under `unknown`. Same
+  auth treatment and read purity as `/v1/metrics` — operator-wide,
+  not agent-scoped; a read-scope key when auth is on, polling writes
+  nothing.
+- New `get_approver_stats` MCP tool (40 MCP tools) and LangChain
+  client method + tool (42 tools), keeping the "adapters cover every
+  route" invariant, and the OpenAPI spec gained the route plus
+  `ApproverStats` / `ApproverActivity` schemas (the drift test covers
+  them). `initialize` now reports server version 0.62.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README route table
+  gained the row and a new "Approver activity stats" section
+  documents the semantics. The mcp-smoke and mcp-auth version
+  assertions moved to 0.62.0 with it.
+- New checks: `pnpm test:approver-stats`
+  (`demo/approver-stats-test.ts`, 29 checks — units: empty chain,
+  per-approver counts incl. quorum contributions, odd/even medians,
+  window filtering with a pre-window hold still contributing its
+  duration, pruned-hold counting without a sample, malformed approver
+  under `unknown`, busiest-first ordering with the name tie-break;
+  a booted-API integration — alice approves a hold, bob denies one,
+  both approve a 2-of-2 quorum hold with alice's repeat tap counted
+  once, stats/totals/medians/last-activity asserted, windowHours
+  clamp + 168 accepted, read purity, chain valid; plus an auth-on
+  leg — keyless 401, read-scope key reads, write-only key 403s), a
+  new MCP smoke section (39; 164 checks, all green against a fresh
+  API), and `pnpm test:langchain` (42 tools, client + tool stats
+  shape; 112 PASS). `pnpm build` clean, `pnpm demo` green
+  (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit chain valid), and all
+  46 `demo/*-test.ts` suites swept individually, exit 0 each.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:approver-stats`
+  script. No local Postgres on this VM, so the Postgres live legs
+  were skipped, as in recent sessions; the slice needs no migration
+  and reads through the existing `audit.all()` seam.
+- The approver activity stats item is complete; the backlog was down
+  to two items, so five new items were appended to ROADMAP.md from
+  real product needs: webhook test ping + payload versioning,
+  per-agent webhook filtering, archive verification CLI, approval
+  escalation to a fallback approver, and a TypeScript client SDK.
+  The next top item is store backup export.
 ## 2026-12-15 — v0.61.0 (Scheduled dead-letter auto-replay, item complete)
 
 - Scheduled dead-letter auto-replay: a webhook endpoint that recovers

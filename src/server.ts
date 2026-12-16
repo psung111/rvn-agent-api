@@ -68,6 +68,7 @@ import {
 } from './policy/index.js';
 import { storeFromEnv, type Store } from './store/index.js';
 import { computeMetrics, type OpsMetrics } from './ops/metrics.js';
+import { computeApproverStats } from './ops/approver-stats.js';
 import { renderPrometheusMetrics } from './ops/prometheus.js';
 import { openApiDocument } from './openapi.js';
 import { renderDocsHtml } from './docs.js';
@@ -1271,6 +1272,28 @@ async function main() {
   }
 
   app.get('/v1/metrics', async () => loadOpsMetrics());
+
+  /**
+   * Approver activity stats (read-only, v0.62.0): per-approver approvals,
+   * denies, quorum contributions, and median time-to-resolve over a
+   * recent window, so an operator can see whether approval duty is
+   * balanced or one person is the bottleneck. Derived from the retained
+   * audit chain at request time (APPROVAL / DENIAL entries; archived
+   * slices are not counted); the read writes nothing. Same auth
+   * treatment as /v1/metrics (a key with read scope when auth is on) —
+   * it is an operator-wide view, not agent-scoped. `windowHours`
+   * (query, default 24, clamped to 1..168 like the anomaly stats).
+   */
+  app.get('/v1/approvers/stats', async (req) => {
+    const q = req.query as { windowHours?: string };
+    const parsedWindow = Number(q.windowHours);
+    const windowHours =
+      Number.isFinite(parsedWindow) && parsedWindow >= 1 && parsedWindow <= 168
+        ? Math.floor(parsedWindow)
+        : 24;
+    const entries = await store.audit.all();
+    return computeApproverStats(entries, Date.now(), windowHours);
+  });
 
   /**
    * Prometheus-format metrics (read-only, v0.46.0): the same snapshot as

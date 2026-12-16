@@ -91,6 +91,7 @@ verifies clean.
 | GET | `/v1/anomaly/:agentId?windowHours=` | anomaly stats for an agent: holds raised by signal, holds still pending, thresholds in force (read-only) |
 | GET | `/v1/metrics` | ops metrics: decision counts by kind and reason code, rate-limit 429s by agent and kind, webhook deliveries by endpoint, approval hold age, store backend (read-only) |
 | GET | `/v1/metrics/prometheus` | the same ops metrics in Prometheus exposition format (`text/plain`), for a Prometheus/Grafana scrape job (read-only) |
+| GET | `/v1/approvers/stats?windowHours=` | approver activity stats: per-approver approvals, denies, quorum contributions, median time-to-resolve over a window (read-only) |
 | POST | `/v1/admin/api-keys` | issue an API key for an agent (operator key only; the raw key is returned once; optional `scopes: ["read"]` for a read-only key) |
 | GET | `/v1/admin/api-keys` | list issued keys (operator key only; prefixes and timestamps, never hashes) |
 | POST | `/v1/admin/api-keys/:id/revoke` | revoke a key immediately (operator key only) |
@@ -175,6 +176,22 @@ per-endpoint series, and the oldest-pending-hold age is absent when no hold is
 pending. Same auth treatment and read purity as `/v1/metrics`. The MCP
 `get_metrics_prometheus` tool and the LangChain `get_metrics_prometheus()`
 method/tool expose the same text. Verify with `pnpm test:prometheus`.
+
+## Approver activity stats
+
+Metrics count decisions and hold age, but not who resolved what.
+`GET /v1/approvers/stats?windowHours=` (default 24, clamped 1..168)
+reports per-approver approvals, denies, quorum contributions, median
+time-to-resolve (hold raised → resolution), and last activity over the
+window, busiest first — so an operator can see whether approval duty is
+balanced or one person is the bottleneck. It is derived from the
+retained audit chain at request time (`APPROVAL` / `DENIAL` entries;
+archived slices are not counted, and `audit.entries` says how much
+chain the counts cover); a repeat quorum tap and a non-roster rejection
+write no entry, so neither inflates a count. Same auth treatment and
+read purity as `/v1/metrics`. The MCP `get_approver_stats` tool and the
+LangChain `get_approver_stats()` method/tool expose the same payload.
+Verify with `pnpm test:approver-stats`.
 
 ## Balance-aware simulate
 

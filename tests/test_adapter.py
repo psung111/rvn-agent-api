@@ -156,7 +156,7 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("41 tools built", len(tools) == 41, sorted(by_name))
+        check("42 tools built", len(tools) == 42, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "issue_restricted_asset", "issue_qualifier_asset",
@@ -166,7 +166,7 @@ def main():
                "approve_intent", "deny_intent", "pending_intents", "list_intents", "get_policy",
                "set_policy", "list_presets", "apply_preset", "get_policy_history",
                "rollback_policy", "get_ratelimit",
-               "get_anomaly_stats", "get_metrics", "get_metrics_prometheus",
+               "get_anomaly_stats", "get_metrics", "get_metrics_prometheus", "get_approver_stats",
                "get_wallet_balances",
                "get_wallet_address",
                "list_tags_for_address", "check_tag", "list_addresses_for_tag",
@@ -239,6 +239,21 @@ def main():
         tool_prom = by_name["get_metrics_prometheus"].invoke({})
         check("tool get_metrics_prometheus returns the same exposition text",
               tool_prom == prom, tool_prom[:200])
+        appr = client.get_approver_stats()
+        check("client get_approver_stats: window, totals, approver rows",
+              appr.get("windowHours") == 24
+              and appr.get("totals", {}).get("approvers") == len(appr.get("approvers", []))
+              and appr.get("totals", {}).get("total") ==
+              sum(a["total"] for a in appr.get("approvers", []))
+              and all(a["total"] == a["approvals"] + a["denies"]
+                      for a in appr.get("approvers", [])),
+              appr)
+        tool_appr = json.loads(by_name["get_approver_stats"].invoke({"window_hours": 168}))
+        check("tool get_approver_stats: 168h window shape",
+              tool_appr.get("windowHours") == 168
+              and tool_appr.get("totals", {}).get("total", 0) >=
+              appr.get("totals", {}).get("total", 0),
+              tool_appr)
         balances = client.get_wallet_balances(AGENT)
         check("client get_wallet_balances: agent RVN below the 1,000,000 start, issued coins listed",
               balances.get("rvnBaseUnits", "").isdigit()

@@ -30,6 +30,7 @@
  *   - get_anomaly_stats -> GET /v1/anomaly/:agentId
  *   - get_metrics      -> GET  /v1/metrics
  *   - get_metrics_prometheus -> GET /v1/metrics/prometheus (Prometheus exposition text)
+ *   - get_approver_stats -> GET /v1/approvers/stats (per-approver activity over a window)
  *   - get_wallet_balances -> GET /v1/wallet/balances
  *   - get_wallet_address -> GET /v1/wallet/address/:agentId
  *   - list_tags_for_address -> GET /v1/assets/tags/:address
@@ -617,6 +618,20 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'get_approver_stats',
+    description:
+      'Read approver activity stats (GET /v1/approvers/stats): per-approver approvals, denies, ' +
+      'quorum contributions, and median time-to-resolve over a recent window, busiest first — ' +
+      'so an operator can see whether approval duty is balanced or one person is the bottleneck. ' +
+      'Derived from the retained audit chain; read-only — polling it writes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        windowHours: { type: 'number', description: 'Window in hours (default 24, 1..168)' },
+      },
+    },
+  },
+  {
     name: 'get_wallet_balances',
     description:
       'Read the wallet\'s balances (GET /v1/wallet/balances): the RVN balance plus every asset ' +
@@ -1147,6 +1162,13 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       const { status, text } = await apiText('/v1/metrics/prometheus');
       return textResult({ httpStatus: status, text }, status >= 400);
     }
+    case 'get_approver_stats': {
+      const windowHours = typeof args.windowHours === 'number' ? args.windowHours : 24;
+      const { status, body } = await api(
+        `/v1/approvers/stats?windowHours=${encodeURIComponent(String(windowHours))}`,
+      );
+      return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
+    }
     case 'get_wallet_balances': {
       const agentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
       const path = agentId === undefined
@@ -1271,7 +1293,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.61.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.62.0' },
       });
     }
     case 'notifications/initialized':

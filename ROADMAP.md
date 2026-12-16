@@ -2002,11 +2002,39 @@ and logs the result in CHANGELOG.md.
   disabled-by-default health leg); demo, mcp-smoke, and every
   `test:*` suite still green. The next top item is approver activity
   stats.
-- [ ] **Approver activity stats** — metrics count decisions and hold
-  age, but not who resolved what: add per-approver counts (approvals,
-  denies, median time-to-resolve, quorum contributions) over a window,
-  so an operator can see whether approval duty is balanced or one
-  person is the bottleneck.
+- [x] 2026-12-16 — v0.62.0 Approver activity stats (item complete):
+  new `GET /v1/approvers/stats?windowHours=` (default 24, clamped
+  1..168 like the anomaly stats) — per-approver approvals, denies,
+  quorum contributions, median time-to-resolve, and last activity over
+  the window, busiest first, so an operator can see whether approval
+  duty is balanced or one person is the bottleneck. New pure
+  `computeApproverStats()` in `src/ops/approver-stats.ts` aggregates
+  the retained audit chain at request time (APPROVAL / DENIAL entries;
+  a repeat quorum tap and a non-roster rejection write no entry, so
+  neither inflates a count; archived slices are not counted and
+  `audit.entries` says how much chain the counts cover).
+  Time-to-resolve runs from the hold's DECISION (REQUIRE_APPROVAL)
+  entry — looked up over the whole retained chain, so a hold raised
+  before the window but resolved inside it still contributes its full
+  duration — to the resolution; a resolution whose hold entry was
+  pruned counts toward totals but contributes no duration sample
+  (median null when an approver has none), and malformed approver
+  detail counts under `unknown`. Same auth treatment and read purity
+  as `/v1/metrics` (operator-wide, not agent-scoped; read-scope key
+  when auth is on). New `get_approver_stats` MCP tool (40 MCP tools)
+  and LangChain client method + tool (42 tools), keeping the
+  "adapters cover every route" invariant, and the OpenAPI spec gained
+  the route plus `ApproverStats` / `ApproverActivity` schemas (the
+  drift test covers them). Verified with new
+  `pnpm test:approver-stats` (`demo/approver-stats-test.ts`, 29
+  checks: aggregation/median/window/pruned-hold/malformed/ordering
+  units, a booted-API integration — alice/bob approve/deny/quorum
+  with a repeat tap counted once, window clamp, read purity — and an
+  auth-on leg), a new MCP smoke section (39; 164 checks), and
+  `pnpm test:langchain` (42 tools, client + tool stats shape; 112
+  PASS); demo and every `test:*` suite still green. The approver
+  activity stats item is complete; the next top item is store backup
+  export.
 - [ ] **Store backup export** — Postgres is the durable backend, but
   there is no portable snapshot: add an operator export (policies,
   intents/decisions, audit chain with its verification proof, dead
@@ -2018,6 +2046,32 @@ and logs the result in CHANGELOG.md.
   proposed policy and reports how many decisions would have changed
   (ALLOW→hold, hold→DENY, …), so tightening a cap is an informed
   change instead of a surprise.
+- [ ] **Webhook test ping + payload versioning** — a receiver cannot
+  verify its endpoint, secret, or signature handling until a real
+  decision happens: add an operator-triggered `webhook.test` ping to
+  one or all configured endpoints (signed like a real event, audited,
+  never dead-lettered) and stamp every payload with a schema version
+  so receivers can evolve safely.
+- [ ] **Per-agent webhook filtering** — endpoints subscribe by event
+  type only, so a receiver for one agent sees every agent's activity:
+  add an optional agent filter to `RVN_WEBHOOKS_JSON` entries (exact
+  agentIds or `*`), applied at dispatch and honored by dead-letter
+  replay/auto-replay routing.
+- [ ] **Archive verification CLI** — retention archives carry a
+  chain proof, but verifying one means hand-rolled code: add an
+  operator CLI command that verifies an archive file offline (header,
+  internal chain, head hash) and, given the live API, proves continuity
+  with the retained chain.
+- [ ] **Approval escalation to a fallback approver** — hold-aging
+  reminders go to the same approvers who already ignored the hold: add
+  a policy/env-configured escalation delay after which the reminder
+  also routes to a fallback chat/identity, audited as an escalation,
+  so a vacationing approver cannot stall holds until expiry.
+- [ ] **TypeScript client SDK** — the LangChain adapter serves Python
+  agents, but TypeScript agents hand-roll fetch against the OpenAPI
+  contract: add a small typed client (same route coverage, DENY as a
+  value not an exception, API-key passthrough) with its own test
+  against the mock API.
 
 ## Done
 

@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.61.0',
+    version: '0.62.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -165,6 +165,39 @@ export const openApiDocument = {
             content: { 'text/plain': { schema: { type: 'string' } } },
           },
           '401': { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+    '/v1/approvers/stats': {
+      get: {
+        tags: ['Observability'],
+        summary: 'Approver activity stats',
+        description:
+          'Read-only. Per-approver approvals, denies, quorum contributions, and median ' +
+          'time-to-resolve over a recent window, so an operator can see whether approval duty ' +
+          'is balanced or one person is the bottleneck. Derived from the retained audit chain ' +
+          'at request time (APPROVAL / DENIAL entries; archived slices are not counted, and ' +
+          'audit.entries says how much chain the counts cover). A repeat quorum tap and a ' +
+          'non-roster rejection write no entry, so neither inflates a count. Time-to-resolve ' +
+          'runs from the hold-raised DECISION entry (looked up over the whole retained chain, ' +
+          'so a hold raised before the window still contributes) to the resolution; a ' +
+          'resolution whose hold entry was pruned counts but contributes no duration sample. ' +
+          'Polling writes nothing.',
+        parameters: [
+          {
+            name: 'windowHours',
+            in: 'query',
+            description: 'Window in hours (default 24, clamped 1..168).',
+            schema: { type: 'integer', default: 24, minimum: 1, maximum: 168 },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Approver activity over the window, busiest first.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/ApproverStats' } } },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
         },
       },
     },
@@ -2490,6 +2523,51 @@ export const openApiDocument = {
               burstWindowSeconds: { type: 'integer' },
               burstMinCount: { type: 'integer' },
             },
+          },
+        },
+      },
+      ApproverActivity: {
+        type: 'object',
+        required: ['approver', 'approvals', 'denies', 'total', 'quorumContributions', 'medianTimeToResolveMs', 'lastActivityAtMs'],
+        properties: {
+          approver: { type: 'string', description: 'Approver identity as recorded on the audit entries (unknown when an entry carries none).' },
+          approvals: { type: 'integer', description: 'Recorded approvals in the window (quorum contributions included).' },
+          denies: { type: 'integer', description: 'Owner denies in the window.' },
+          total: { type: 'integer', description: 'approvals + denies.' },
+          quorumContributions: { type: 'integer', description: 'Of the approvals, how many counted toward a multi-approver quorum.' },
+          medianTimeToResolveMs: { type: 'integer', nullable: true, description: 'Median ms from hold raised to resolution; null when no resolution has a retained hold entry.' },
+          lastActivityAtMs: { type: 'integer', description: 'Most recent approval/deny in the window (epoch ms).' },
+        },
+      },
+      ApproverStats: {
+        type: 'object',
+        required: ['generatedAtMs', 'windowHours', 'windowStartMs', 'audit', 'totals', 'approvers'],
+        properties: {
+          generatedAtMs: { type: 'integer' },
+          windowHours: { type: 'integer' },
+          windowStartMs: { type: 'integer', description: 'Resolutions at or after this instant (epoch ms) are counted.' },
+          audit: {
+            type: 'object',
+            required: ['entries'],
+            properties: {
+              entries: { type: 'integer', description: 'Entries in the retained chain (the slice these counts cover).' },
+            },
+          },
+          totals: {
+            type: 'object',
+            required: ['approvals', 'denies', 'total', 'quorumContributions', 'approvers'],
+            properties: {
+              approvals: { type: 'integer' },
+              denies: { type: 'integer' },
+              total: { type: 'integer' },
+              quorumContributions: { type: 'integer' },
+              approvers: { type: 'integer', description: 'Distinct approver identities active in the window.' },
+            },
+          },
+          approvers: {
+            type: 'array',
+            description: 'Busiest first (total desc, then approver name).',
+            items: { $ref: '#/components/schemas/ApproverActivity' },
           },
         },
       },

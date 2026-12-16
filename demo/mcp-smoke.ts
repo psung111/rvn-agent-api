@@ -511,7 +511,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.61.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.62.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -523,7 +523,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.61.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.62.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -895,6 +895,24 @@ async function main(): Promise<void> {
   const intentHistBad = await toolCall('list_intents', { kind: 'bogus' });
   check('list_intents unknown kind surfaces a 400 error',
     !intentHistBad.ok && intentHistBad.body.httpStatus === 400, intentHistBad.body);
+
+  // 39. approver activity stats via MCP (v0.62.0) — the smoke session
+  // resolved holds along the way, so at least one approver is active.
+  check('tools/list includes get_approver_stats', names.includes('get_approver_stats'), names);
+  const apprStats = await toolCall('get_approver_stats', {});
+  check('get_approver_stats via MCP reports totals and approvers, busiest first',
+    apprStats.ok && apprStats.body.windowHours === 24 &&
+      apprStats.body.totals?.total >= 1 &&
+      apprStats.body.totals?.approvers === apprStats.body.approvers?.length &&
+      apprStats.body.approvers.every((a: any, i: number) =>
+        a.total === a.approvals + a.denies &&
+        (i === 0 || apprStats.body.approvers[i - 1].total >= a.total)),
+    apprStats.body.totals);
+  const apprWeek = await toolCall('get_approver_stats', { windowHours: 168 });
+  check('get_approver_stats windowHours via MCP',
+    apprWeek.ok && apprWeek.body.windowHours === 168 &&
+      apprWeek.body.totals?.total >= apprStats.body.totals?.total,
+    apprWeek.body.totals);
 
   child.kill();
   shuttingDown = true;

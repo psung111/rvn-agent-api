@@ -617,6 +617,16 @@ class RvnApiClient:
         text."""
         return self._call_text("GET", "/v1/metrics/prometheus")
 
+    def get_approver_stats(self, window_hours: int = 24) -> dict[str, Any]:
+        """Read-only approver activity stats: per-approver approvals,
+        denies, quorum contributions, and median time-to-resolve over a
+        recent window, busiest first."""
+        return self._call(
+            "GET",
+            "/v1/approvers/stats",
+            query={"windowHours": str(window_hours)},
+        )
+
     def get_wallet_balances(self, agent_id: Optional[str] = None) -> dict[str, Any]:
         """Read-only wallet balances: the wallet's RVN balance plus every
         asset balance it holds (nonzero only), so an agent can see what

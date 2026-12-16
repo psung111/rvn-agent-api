@@ -546,6 +546,17 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def get_approver_stats(window_hours: int = 24) -> str:
+        """Read approver activity stats: per-approver approvals, denies,
+        quorum contributions, and median time-to-resolve over a recent
+        window, busiest first — whether approval duty is balanced or one
+        person is the bottleneck. Read-only."""
+        try:
+            return _dump(client.get_approver_stats(window_hours=window_hours))
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def get_wallet_balances(agent_id: str = "") -> str:
         """Read the wallet's balances: the RVN balance plus every asset
         balance the wallet holds (nonzero only), so an agent can see what
@@ -731,6 +742,7 @@ def build_tools(client: RvnApiClient) -> list:
         get_anomaly_stats,
         get_metrics,
         get_metrics_prometheus,
+        get_approver_stats,
         get_wallet_balances,
         get_wallet_address,
         list_tags_for_address,
