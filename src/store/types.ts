@@ -7,6 +7,10 @@ import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
 /** Policy documents keyed by agent id ('*' is the default). */
 export interface PolicyStore {
   get(agentId: string): Promise<RvnPolicy | undefined>;
+  /** Every live policy, by agentId (for the store backup export, v0.63.0). */
+  all(): Promise<RvnPolicy[]>;
+  /** Every superseded policy version, newest first (backup export). */
+  allHistory(): Promise<PolicyVersion[]>;
   set(policy: RvnPolicy): Promise<void>;
   /**
    * Superseded policy versions for one agent (v0.35.0), newest first.
@@ -56,6 +60,8 @@ export interface IntentStore {
    * descending, so both backends order identically. Read-only.
    */
   query(filter?: IntentQuery): Promise<IntentHistoryEntry[]>;
+  /** Every intent with its decision, oldest first, uncapped (backup export). */
+  all(): Promise<IntentHistoryEntry[]>;
 }
 
 /** Filters for IntentStore.query (v0.59.0); all optional, combined with AND. */
@@ -152,6 +158,8 @@ export interface ApiKeyStore {
  */
 export interface WalletStore {
   get(agentId: string): Promise<string | undefined>;
+  /** Every agent wallet address, by agentId (backup export). */
+  all(): Promise<Array<{ agentId: string; address: string }>>;
   set(agentId: string, address: string): Promise<void>;
 }
 
@@ -174,6 +182,8 @@ export interface WebhookDeadLetterStore {
   pending(limit?: number): Promise<WebhookDeadLetter[]>;
   /** How many letters are still pending. */
   countPending(): Promise<number>;
+  /** Every letter incl. resolved, oldest first, uncapped (backup export). */
+  all(): Promise<WebhookDeadLetter[]>;
   markReplay(
     id: string,
     outcome: { atMs: number; attempts: number; ok: boolean; error?: string },

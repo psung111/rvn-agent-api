@@ -305,6 +305,21 @@ async function runSuite(label: string, store: Store) {
     (await store.deadLetters.get('no-such-letter')) === undefined &&
       (await store.deadLetters.markReplay('no-such-letter', { atMs: 1, attempts: 1, ok: true })) === undefined);
 
+  // Backup-export enumeration seams (v0.63.0): all() on each store,
+  // label-scoped assertions since the lists are global.
+  check('policies.all includes the default policy',
+    (await store.policies.all()).some((pol) => pol.agentId === '*'));
+  check('deadLetters.all includes resolved letters, oldest first',
+    (await store.deadLetters.all()).filter((l) => l.id === dlA.id || l.id === dlB.id)
+      .map((l) => l.id).join(',') === `${dlA.id},${dlB.id}`);
+  await store.wallets.set(`${label}-wallet-agent`, 'RBackupAddr');
+  check('wallets.all includes the seeded wallet',
+    (await store.wallets.all()).some((w) => w.agentId === `${label}-wallet-agent` && w.address === 'RBackupAddr'));
+  await store.ledger.recordIssue(`${label}-ledger-agent`, 777n, 1234);
+  check('ledger.all includes the seeded spend as a decimal string',
+    (await store.ledger.all()).some((s) => s.agentId === `${label}-ledger-agent` &&
+      s.qtyBaseUnits === '777' && s.atMs === 1234));
+
   // Intent history query (v0.59.0): filters, ordering, limit — scoped
   // to a label-unique agent so the suite's other intents cannot leak in
   // (the Postgres leg shares tables with the memory leg's leftovers
@@ -335,6 +350,10 @@ async function runSuite(label: string, store: Store) {
       .map((e) => e.intent.id).join(',') === `${label}-hist-3,${label}-hist-2`);
   check('intent query limit caps rows',
     (await store.intents.query({ agentId: queryAgent, limit: 2 })).length === 2);
+  check('intents.all is oldest first and uncapped',
+    (await store.intents.all()).filter((e) => e.intent.agentId === queryAgent)
+      .map((e) => e.intent.id).join(',') ===
+      `${label}-hist-1,${label}-hist-2,${label}-hist-3,${label}-hist-4`);
   check('intent query unknown agent is empty',
     (await store.intents.query({ agentId: `${label}-hist-nobody` })).length === 0);
 

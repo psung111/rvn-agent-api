@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.62.0',
+    version: '0.63.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -2021,6 +2021,28 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/admin/backup/export': {
+      get: {
+        tags: ['Admin'],
+        summary: 'Export a sealed store backup document',
+        description:
+          'Operator key only. One JSON document with every durable seam — policies + history, ' +
+          'intents/decisions, ledger spends, the retained audit chain with its verification proof, ' +
+          'rate-limit buckets, API-key records (hashes included, so a restore keeps issued keys ' +
+          'working), wallet addresses, dead letters — sealed with a SHA-256 checksum over the ' +
+          'canonical JSON. Treat it like a secret. Audited as BACKUP_EXPORTED after the snapshot, ' +
+          'so the document never contains its own export entry. Archived audit slices are not ' +
+          'included; the proof prevHash names where the retained chain starts.',
+        responses: {
+          '200': {
+            description: 'The backup document.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/StoreBackup' } } },
+          },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -2035,6 +2057,71 @@ export const openApiDocument = {
       },
     },
     schemas: {
+      StoreBackup: {
+        type: 'object',
+        required: ['version', 'exportedAtMs', 'store', 'counts', 'policies', 'policyHistory', 'intents', 'ledger', 'audit', 'ratelimits', 'apiKeys', 'wallets', 'deadLetters', 'checksum'],
+        properties: {
+          version: { type: 'integer', enum: [1] },
+          exportedAtMs: { type: 'integer' },
+          store: {
+            type: 'object',
+            required: ['kind', 'appliedMigrations'],
+            properties: {
+              kind: { type: 'string', enum: ['memory', 'postgres'] },
+              appliedMigrations: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          counts: {
+            type: 'object',
+            description: 'Row count per section, cross-checked by verifyBackup.',
+            properties: {
+              policies: { type: 'integer' }, policyHistory: { type: 'integer' },
+              intents: { type: 'integer' }, ledgerSpends: { type: 'integer' },
+              auditEntries: { type: 'integer' }, rateLimitBuckets: { type: 'integer' },
+              apiKeys: { type: 'integer' }, wallets: { type: 'integer' },
+              deadLetters: { type: 'integer' },
+            },
+          },
+          policies: { type: 'array', items: { $ref: '#/components/schemas/RvnPolicy' } },
+          policyHistory: { type: 'array', items: { type: 'object' } },
+          intents: { type: 'array', items: { $ref: '#/components/schemas/IntentHistoryEntry' } },
+          ledger: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['agentId', 'qtyBaseUnits', 'atMs'],
+              properties: {
+                agentId: { type: 'string' },
+                qtyBaseUnits: { type: 'string', description: 'Decimal string, never a float.' },
+                atMs: { type: 'integer' },
+              },
+            },
+          },
+          audit: {
+            type: 'object',
+            required: ['entries', 'proof'],
+            properties: {
+              entries: { type: 'array', items: { $ref: '#/components/schemas/AuditEntry' } },
+              proof: {
+                type: 'object',
+                required: ['prevHash', 'headHash', 'firstSeq', 'lastSeq', 'brokenSeq'],
+                properties: {
+                  prevHash: { type: 'string', description: "prevHash of the oldest retained entry ('GENESIS' unless pruned)." },
+                  headHash: { type: 'string', nullable: true },
+                  firstSeq: { type: 'integer', nullable: true },
+                  lastSeq: { type: 'integer', nullable: true },
+                  brokenSeq: { type: 'integer', description: 'First broken seq, or -1 when the chain verifies.' },
+                },
+              },
+            },
+          },
+          ratelimits: { type: 'array', items: { type: 'object' } },
+          apiKeys: { type: 'array', items: { type: 'object', description: 'Full key records incl. keyHash (unlike the public listing).' } },
+          wallets: { type: 'array', items: { type: 'object' } },
+          deadLetters: { type: 'array', items: { $ref: '#/components/schemas/WebhookDeadLetter' } },
+          checksum: { type: 'string', description: 'SHA-256 hex of the canonical JSON without this field.' },
+        },
+      },
       Error: {
         type: 'object',
         required: ['error'],

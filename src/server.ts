@@ -67,6 +67,7 @@ import {
   type RvnPolicy,
 } from './policy/index.js';
 import { storeFromEnv, type Store } from './store/index.js';
+import { buildBackup } from './store/backup.js';
 import { computeMetrics, type OpsMetrics } from './ops/metrics.js';
 import { computeApproverStats } from './ops/approver-stats.js';
 import { renderPrometheusMetrics } from './ops/prometheus.js';
@@ -2906,6 +2907,28 @@ async function main() {
       keyPrefix: record.keyPrefix,
     });
     return { record: publicApiKey({ ...record, revokedAtMs }) };
+  });
+
+  /**
+   * Store backup export (v0.63.0): one sealed JSON document with every
+   * durable seam — policies + history, intents/decisions, ledger spends,
+   * the retained audit chain with its verification proof, rate-limit
+   * buckets, API-key records (hashes included, so a restore keeps issued
+   * keys working), wallet addresses, dead letters — plus a SHA-256
+   * checksum over the whole document (src/store/backup.ts). Operator
+   * key only via the /v1/admin/* gate; treat the document like a secret.
+   * The export is audited as BACKUP_EXPORTED after the snapshot is built,
+   * so the document never contains its own export entry (the next export
+   * does). Restore-into-empty-store is the remainder of the roadmap item.
+   */
+  app.get('/v1/admin/backup/export', async () => {
+    const backup = await buildBackup(store);
+    await store.audit.append('BACKUP_EXPORTED', 'backup', '*', {
+      checksum: backup.checksum,
+      counts: backup.counts,
+      chainValid: backup.audit.proof.brokenSeq === -1,
+    });
+    return backup;
   });
 
   /**

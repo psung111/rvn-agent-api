@@ -1,6 +1,6 @@
 import { anomalyConfigFromPolicy, detectAnomalies } from './anomaly.js';
 import { quorumConfigFromPolicy } from './quorum.js';
-import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from './types.js';
+import type { Decision, IssueLedger, LedgerSpend, RvnIntent, RvnPolicy } from './types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const norm = (s: string) => s.trim().toLowerCase();
@@ -104,6 +104,14 @@ export class InMemoryIssueLedger implements IssueLedger {
     const fresh = list.filter((s) => s.atMs >= cutoff);
     this.issues.set(agentId, fresh);
     return fresh.reduce((sum, s) => sum + s.qty, 0n);
+  }
+
+  async all(): Promise<LedgerSpend[]> {
+    const out: LedgerSpend[] = [];
+    for (const [agentId, list] of this.issues) {
+      for (const s of list) out.push({ agentId, qtyBaseUnits: s.qty.toString(), atMs: s.atMs });
+    }
+    return out.sort((a, b) => a.atMs - b.atMs || a.agentId.localeCompare(b.agentId));
   }
 }
 

@@ -95,6 +95,7 @@ verifies clean.
 | POST | `/v1/admin/api-keys` | issue an API key for an agent (operator key only; the raw key is returned once; optional `scopes: ["read"]` for a read-only key) |
 | GET | `/v1/admin/api-keys` | list issued keys (operator key only; prefixes and timestamps, never hashes) |
 | POST | `/v1/admin/api-keys/:id/revoke` | revoke a key immediately (operator key only) |
+| GET | `/v1/admin/backup/export` | sealed store backup document: every durable seam + audit chain proof + SHA-256 checksum (operator key only; contains key hashes — store like a secret) |
 
 Policy defaults (`src/policy/presets.ts`): per-issue cap 100k units, approval above
 10k, 24h issue budget 500k, transfers to unknown destinations require approval,
@@ -192,6 +193,25 @@ write no entry, so neither inflates a count. Same auth treatment and
 read purity as `/v1/metrics`. The MCP `get_approver_stats` tool and the
 LangChain `get_approver_stats()` method/tool expose the same payload.
 Verify with `pnpm test:approver-stats`.
+
+## Store backup export
+
+`GET /v1/admin/backup/export` (operator key only) returns one sealed
+JSON document with every durable seam — policies and their superseded
+history, intents/decisions, issue-ledger spends, the retained audit
+chain with its verification proof (anchor `prevHash`, head hash, seq
+range, broken seq), rate-limit buckets, API-key records (hashes
+included, so a restore keeps issued keys working — treat the document
+like a secret), wallet addresses, and webhook dead letters — plus a
+SHA-256 checksum over the canonical JSON (`src/store/backup.ts`;
+`verifyBackup` recomputes checksum, chain, proof, and counts, so a
+truncated or edited file is detectable before a restore trusts it).
+The export is audited as `BACKUP_EXPORTED` after the snapshot, so the
+document never contains its own export entry. Archived audit slices
+are not included; the proof's `prevHash` names where the retained
+chain starts. Reads are sequential across seams, not one cross-table
+transaction — quiesce writes for an exact cut. Restore into an empty
+store is the next slice. Verify with `pnpm test:backup`.
 
 ## Balance-aware simulate
 

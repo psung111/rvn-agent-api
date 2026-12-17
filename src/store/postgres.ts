@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import { makeChainedEntry, verifyChain, type AuditEntry, type AuditKind } from '../audit.js';
 import type { ApiKeyRecord, ApiScope } from '../auth/keys.js';
 import type { PolicyVersion } from '../policy/history.js';
-import type { Decision, IssueLedger, RvnIntent, RvnPolicy } from '../policy/index.js';
+import type { Decision, IssueLedger, LedgerSpend, RvnIntent, RvnPolicy } from '../policy/index.js';
 import { applyMigrations, loadMigrations, type Migration } from './migrations.js';
 import { auditPartitionDdl, auditPartitionFor } from './partitions.js';
 import type { WebhookDeadLetter } from '../webhooks/dead-letter.js';
@@ -53,6 +53,17 @@ class PostgresPolicyStore implements PolicyStore {
        ON CONFLICT (agent_id) DO UPDATE SET policy = EXCLUDED.policy, updated_at = now()`,
       [policy.agentId, JSON.stringify(policy)],
     );
+  }
+  async all(): Promise<RvnPolicy[]> {
+    const { rows } = await this.pool.query('SELECT policy FROM policies ORDER BY agent_id ASC');
+    return rows.map((r) => r.policy as RvnPolicy);
+  }
+  async allHistory(): Promise<PolicyVersion[]> {
+    const { rows } = await this.pool.query(
+      `SELECT version_id, agent_id, policy, replaced_at_ms, replaced_by, preset, source_version_id
+       FROM policy_history ORDER BY replaced_at_ms DESC, version_id DESC`,
+    );
+    return rows.map(rowToPolicyVersion);
   }
   async history(agentId: string, limit = 100): Promise<PolicyVersion[]> {
     const n = Math.min(Math.max(limit, 1), 1000);
@@ -178,6 +189,16 @@ class PostgresIntentStore implements IntentStore {
        ORDER BY (i.intent->>'requestedAtMs')::bigint DESC, i.id DESC
        LIMIT $${params.length}`,
       params,
+    );
+    return rows.map((r) => (r.decision
+      ? { intent: r.intent as RvnIntent, decision: r.decision as Decision }
+      : { intent: r.intent as RvnIntent }));
+  }
+  async all(): Promise<IntentHistoryEntry[]> {
+    const { rows } = await this.pool.query(
+      `SELECT i.intent, d.decision FROM intents i
+       LEFT JOIN decisions d ON d.intent_id = i.id
+       ORDER BY (i.intent->>'requestedAtMs')::bigint ASC, i.id ASC`,
     );
     return rows.map((r) => (r.decision
       ? { intent: r.intent as RvnIntent, decision: r.decision as Decision }
@@ -371,6 +392,11 @@ class PostgresApiKeyStore implements ApiKeyStore {
 
 class PostgresWalletStore implements WalletStore {
   constructor(private pool: Pool) {}
+  async all(): Promise<Array<{ agentId: string; address: string }>> {
+    const { rows } = await this.pool.query(
+      'SELECT agent_id, address FROM agent_wallets ORDER BY agent_id ASC');
+    return rows.map((r) => ({ agentId: r.agent_id as string, address: r.address as string }));
+  }
   async get(agentId: string): Promise<string | undefined> {
     const { rows } = await this.pool.query('SELECT address FROM agent_wallets WHERE agent_id = $1', [agentId]);
     return rows[0]?.address as string | undefined;
@@ -442,6 +468,11 @@ class PostgresWebhookDeadLetterStore implements WebhookDeadLetterStore {
        ORDER BY created_at_ms ASC, id ASC LIMIT $1`, [n]);
     return rows.map(rowToDeadLetter);
   }
+  async all(): Promise<WebhookDeadLetter[]> {
+    const { rows } = await this.pool.query(
+      'SELECT * FROM webhook_dead_letters ORDER BY created_at_ms ASC, id ASC');
+    return rows.map(rowToDeadLetter);
+  }
   async countPending(): Promise<number> {
     const { rows } = await this.pool.query(
       'SELECT COUNT(*)::int AS n FROM webhook_dead_letters WHERE resolved_at_ms IS NULL');
@@ -483,6 +514,15 @@ class PostgresLedger implements IssueLedger {
       [agentId, nowMs - windowMs],
     );
     return BigInt(rows[0].total as string);
+  }
+  async all(): Promise<LedgerSpend[]> {
+    const { rows } = await this.pool.query(
+      'SELECT agent_id, at_ms, qty_base_units FROM ledger_spend ORDER BY at_ms ASC, agent_id ASC');
+    return rows.map((r) => ({
+      agentId: r.agent_id as string,
+      qtyBaseUnits: String(r.qty_base_units),
+      atMs: Number(r.at_ms),
+    }));
   }
 }
 

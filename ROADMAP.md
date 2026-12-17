@@ -2041,6 +2041,35 @@ and logs the result in CHANGELOG.md.
   letters, key hashes) to a single JSON document and a matching
   restore-into-empty-store path, so moving hosts does not mean
   hand-copying tables.
+  - [x] 2026-12-17 — v0.63.0 backup export (slice 1, item partial):
+    new `GET /v1/admin/backup/export` (operator key only via the admin
+    gate — the document carries API-key hashes, so a restore keeps
+    issued keys working; treat it like a secret) returns one sealed
+    JSON document from new `src/store/backup.ts`: policies + superseded
+    history, intents/decisions, issue-ledger spends (decimal strings),
+    the retained audit chain with its verification proof (anchor
+    prevHash, head hash, seq range, broken seq), rate-limit buckets,
+    key records, wallet addresses, and dead letters (pending and
+    resolved), with per-section counts and a SHA-256 checksum over the
+    canonical JSON. `verifyBackup()` recomputes checksum, chain, proof,
+    and counts without trusting the document (malformed input is
+    invalid, never a throw), ready for the restore slice to gate on.
+    New uncapped `all()` enumeration seams on policies/history,
+    intents, ledger, wallets, and dead letters (both backends; no
+    migration). The export is audited as `BACKUP_EXPORTED` after the
+    snapshot, so the document never contains its own export entry.
+    Archived audit slices are not included (the proof prevHash names
+    where the retained chain starts); reads are sequential across
+    seams, not one cross-table transaction. No new MCP/LangChain tool:
+    like the api-key admin surface, this is operator-only and never
+    agent-facing; the OpenAPI spec gained the route + `StoreBackup`
+    schema (drift test covers it). Verified with new `pnpm test:backup`
+    (`demo/backup-test.ts`, 22 checks: seeded-store units incl. tamper
+    detection per field, booted-API export/verify/audit flow, auth-on
+    401/403/operator leg), new `all()` checks in `pnpm test:store`,
+    `pnpm build` clean, `pnpm demo` green, `pnpm mcp-smoke` all green.
+    Remainder: restore-into-empty-store (verify, refuse a non-empty
+    target, replay every seam, audit the restore).
 - [ ] **Policy change impact preview** — PUT replaces a policy blind:
   add a preview that re-evaluates the agent's recent intents under the
   proposed policy and reports how many decisions would have changed

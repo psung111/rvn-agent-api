@@ -1,4 +1,65 @@
 # Changelog
+## 2026-12-17 — v0.63.0 (Store backup export, slice 1 — item partial)
+
+- Store backup export: moving hosts no longer means hand-copying
+  tables. New `GET /v1/admin/backup/export` (operator key only via the
+  existing admin gate) returns one sealed JSON document from new
+  `src/store/backup.ts` — policies plus superseded history,
+  intents/decisions, issue-ledger spends (decimal strings, never
+  floats), the retained audit chain with its verification proof
+  (anchor prevHash, head hash, seq range, broken seq), rate-limit
+  buckets, API-key records (hashes included, so a restore keeps issued
+  keys working — treat the document like a secret), wallet addresses,
+  and webhook dead letters (pending and resolved) — with per-section
+  counts and a SHA-256 checksum over the canonical (key-sorted) JSON.
+  `verifyBackup()` recomputes checksum, chain, proof header, and
+  counts without trusting the document, so a truncated or edited file
+  is detectable before a restore ever trusts it; malformed input is
+  simply invalid, never a throw. New uncapped `all()` enumeration
+  seams on policies/history, intents, ledger, wallets, and dead
+  letters on both backends (no migration — every table already carries
+  the fields). The export is audited as `BACKUP_EXPORTED` (new audit
+  kind) after the snapshot is built, so the document never contains
+  its own export entry and the next export proves the prior one.
+  Archived audit slices are not included — they live in their archive
+  files and the proof's prevHash names where the retained chain
+  starts. Reads are sequential across seams, not one cross-table
+  transaction: quiesce writes for an exact cut.
+- No new MCP/LangChain tool: like the api-key admin surface, backup
+  export is operator-only and never agent-facing (it carries key
+  hashes). The OpenAPI spec gained the route plus a `StoreBackup`
+  schema (the drift test covers them). `initialize` now reports server
+  version 0.63.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and a new "Store backup export" section documents the semantics.
+  The mcp-smoke and mcp-auth version assertions moved to 0.63.0.
+- New checks: `pnpm test:backup` (`demo/backup-test.ts`, 22 checks —
+  seeded MemoryStore units: every seam with counts, decimal-string
+  ledger, key hash + scopes, chain proof, round-trip verification,
+  canonical-JSON order independence, tamper detection for an edited
+  policy / dropped audit entry / forged count, malformed documents,
+  empty-store proof nulls; a booted-API integration — issue + key
+  issue, export verifies and carries intent/ledger/hash, excludes its
+  own BACKUP_EXPORTED entry while the next export includes it, live
+  chain valid; plus an auth-on leg — keyless 401, per-agent key 403,
+  operator exports), and new `all()` enumeration checks in
+  `pnpm test:store` (both backends). `pnpm build` clean, `pnpm demo`
+  green (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit chain valid),
+  `pnpm mcp-smoke` all green, all 47 `demo/*-test.ts` suites swept
+  individually, exit 0 each, plus `pnpm test:langchain` ALL GREEN.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:backup` script. No
+  local Postgres on this VM, so the Postgres live legs (including the
+  new `all()` queries) were skipped, as in recent sessions; the
+  queries follow the existing list patterns and the memory leg plus
+  the store suite's shared assertions cover the semantics. The slice
+  needs no migration.
+- Remainder of the store backup item: restore-into-empty-store —
+  verify the document, refuse a non-empty target, replay every seam,
+  audit the restore. That is the next top slice.
 ## 2026-12-16 — v0.62.0 (Approver activity stats, item complete)
 
 - Approver activity stats: who resolved what is now one read instead

@@ -17,6 +17,14 @@ class MemoryPolicyStore implements PolicyStore {
   async set(policy: RvnPolicy): Promise<void> {
     this.policies.set(policy.agentId, policy);
   }
+  async all(): Promise<RvnPolicy[]> {
+    return [...this.policies.values()].sort((a, b) => a.agentId.localeCompare(b.agentId));
+  }
+  async allHistory(): Promise<PolicyVersion[]> {
+    return [...this.versions.values()].flat()
+      .sort((a, b) => b.replacedAtMs - a.replacedAtMs || b.versionId.localeCompare(a.versionId))
+      .map((v) => ({ ...v, policy: { ...v.policy } }));
+  }
   async history(agentId: string, limit = 100): Promise<PolicyVersion[]> {
     const n = Math.min(Math.max(limit, 1), 1000);
     return (this.versions.get(agentId) ?? [])
@@ -94,6 +102,14 @@ class MemoryIntentStore implements IntentStore {
       b.intent.requestedAtMs - a.intent.requestedAtMs ||
       (a.intent.id < b.intent.id ? 1 : a.intent.id > b.intent.id ? -1 : 0));
     return out.slice(0, n);
+  }
+  async all(): Promise<IntentHistoryEntry[]> {
+    return [...this.intents.values()]
+      .sort((a, b) => a.requestedAtMs - b.requestedAtMs || a.id.localeCompare(b.id))
+      .map((intent) => {
+        const decision = this.decisions.get(intent.id);
+        return decision ? { intent, decision } : { intent };
+      });
   }
 }
 
@@ -175,6 +191,11 @@ class MemoryWalletStore implements WalletStore {
   async set(agentId: string, address: string): Promise<void> {
     this.addresses.set(agentId, address);
   }
+  async all(): Promise<Array<{ agentId: string; address: string }>> {
+    return [...this.addresses.entries()]
+      .map(([agentId, address]) => ({ agentId, address }))
+      .sort((a, b) => a.agentId.localeCompare(b.agentId));
+  }
 }
 
 class MemoryWebhookDeadLetterStore implements WebhookDeadLetterStore {
@@ -204,6 +225,11 @@ class MemoryWebhookDeadLetterStore implements WebhookDeadLetterStore {
   }
   async countPending(): Promise<number> {
     return [...this.letters.values()].filter((l) => l.resolvedAtMs === undefined).length;
+  }
+  async all(): Promise<WebhookDeadLetter[]> {
+    return [...this.letters.values()]
+      .sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id))
+      .map((l) => ({ ...l, payload: { ...l.payload } }));
   }
   async markReplay(
     id: string,

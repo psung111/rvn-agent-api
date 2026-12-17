@@ -185,7 +185,16 @@ export interface Decision {
 }
 
 /** Minimal rolling-window ledger. Async so a Postgres implementation can serve it. */
+/** One recorded issue spend (v0.63.0 backup export); qty as a decimal string, never a float. */
+export interface LedgerSpend {
+  agentId: string;
+  qtyBaseUnits: string;
+  atMs: number;
+}
+
 export interface IssueLedger {
   recordIssue(agentId: string, qtyBaseUnits: bigint, atMs: number): Promise<void>;
   issuedInWindow(agentId: string, windowMs: number, nowMs: number): Promise<bigint>;
+  /** Every recorded spend, oldest first (for the store backup export). */
+  all(): Promise<LedgerSpend[]>;
 }
