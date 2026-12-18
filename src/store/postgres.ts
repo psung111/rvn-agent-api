@@ -293,6 +293,41 @@ class PostgresAuditStore implements AuditStore {
     );
     return rowCount ?? 0;
   }
+  async restore(entries: AuditEntry[]): Promise<void> {
+    // Verbatim replay (v0.64.0 backup restore) in one transaction under
+    // the same advisory lock appends take, so a concurrent append can
+    // never interleave with the restored chain. The table must be empty:
+    // restoring over an existing chain would fork history.
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('rvn_agent_api_audit_append'))`);
+      const { rows } = await client.query('SELECT COUNT(*)::int AS n FROM audit_entries');
+      if (Number(rows[0].n) > 0) {
+        throw new Error('audit restore refused: log is not empty');
+      }
+      // One partition per month the restored entries span (migration
+      // 0003 partitions on at_ms); IF NOT EXISTS makes existing months a
+      // no-op, exactly like append.
+      const months = new Set(entries.map((e) => auditPartitionFor(e.atMs).name));
+      for (const entry of entries) {
+        if (months.delete(auditPartitionFor(entry.atMs).name)) {
+          await client.query(auditPartitionDdl(auditPartitionFor(entry.atMs)));
+        }
+        await client.query(
+          `INSERT INTO audit_entries (seq, prev_hash, hash, at_ms, kind, intent_id, agent_id, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [entry.seq, entry.prevHash, entry.hash, entry.atMs, entry.kind, entry.intentId, entry.agentId, JSON.stringify(entry.detail)],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
 }
 
 class PostgresRateLimitStore implements RateLimitStore {

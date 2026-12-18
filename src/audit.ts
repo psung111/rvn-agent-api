@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export type AuditKind = 'DECISION' | 'APPROVAL' | 'DENIAL' | 'APPROVAL_NOTIFICATION' | 'APPROVAL_NOTIFICATION_FAILED' | 'EXECUTION' | 'EXECUTION_SKIPPED' | 'EXECUTION_FAILED' | 'WEBHOOK_DELIVERY' | 'WEBHOOK_DELIVERY_FAILED' | 'AUDIT_ARCHIVED' | 'AUTH_FAILED' | 'API_KEY_ISSUED' | 'API_KEY_REVOKED' | 'HOLD_AGING_ALERT' | 'BACKUP_EXPORTED';
+export type AuditKind = 'DECISION' | 'APPROVAL' | 'DENIAL' | 'APPROVAL_NOTIFICATION' | 'APPROVAL_NOTIFICATION_FAILED' | 'EXECUTION' | 'EXECUTION_SKIPPED' | 'EXECUTION_FAILED' | 'WEBHOOK_DELIVERY' | 'WEBHOOK_DELIVERY_FAILED' | 'AUDIT_ARCHIVED' | 'AUTH_FAILED' | 'API_KEY_ISSUED' | 'API_KEY_REVOKED' | 'HOLD_AGING_ALERT' | 'BACKUP_EXPORTED' | 'BACKUP_RESTORED';
 
 export interface AuditEntry {
   seq: number;
@@ -132,5 +132,19 @@ export class AuditLog {
   /** Every retained entry, ascending by seq. */
   all(): AuditEntry[] {
     return [...this.entries];
+  }
+
+  /**
+   * Restore entries verbatim (seq, hashes, timestamps — v0.64.0 backup
+   * restore). The log must be empty and the caller must have verified the
+   * chain first (verifyBackup); restoring over an existing chain would
+   * fork history, so it throws instead. Future appends chain from the
+   * restored head.
+   */
+  restore(entries: AuditEntry[]): void {
+    if (this.entries.length > 0) {
+      throw new Error('audit restore refused: log is not empty');
+    }
+    this.entries = entries.map((e) => ({ ...e, detail: { ...e.detail } }));
   }
 }

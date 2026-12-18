@@ -1,5 +1,6 @@
 /**
- * backup-test: checks for the store backup export (v0.63.0).
+ * backup-test: checks for the store backup export (v0.63.0) and the
+ * restore-into-empty-store path (v0.64.0).
  *
  *  pnpm test:backup
  *
@@ -12,14 +13,28 @@
  *    key, export — the document verifies, carries the intent/ledger/key
  *    hash, excludes its own BACKUP_EXPORTED entry (the next export
  *    includes it), and the audit chain stays valid
- *  - auth-on leg: keyless 401, a per-agent key 403 (admin gate), the
- *    operator key exports
+ *  - restore units: a fresh store has no blockers, a restored store
+ *    re-exports byte-identically (same checksum), appends chain from the
+ *    restored head, a second restore refuses as non-empty, an invalid
+ *    document writes nothing (the corrected restore still lands), a
+ *    resealed document with duplicate ids is caught by shape validation,
+ *    and a customized default policy blocks
+ *  - booted-API restore: invalid document 400s without polluting the
+ *    fresh store, the export restores with BACKUP_RESTORED chaining onto
+ *    the restored head, policy/intent state is live, a re-restore 409s
+ *  - auth-on legs: keyless 401, a per-agent key 403 (admin gate), the
+ *    operator key exports; and on a fresh auth-on API the operator
+ *    restores first, after which the restored per-agent key works
  *
  * Nothing touches the network: the API is localhost-only.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { buildBackup, canonicalJson, verifyBackup } from '../src/store/backup.js';
+import { createHash } from 'node:crypto';
+import {
+  BackupRestoreError, backupRestoreBlockers, buildBackup, canonicalJson,
+  restoreBackup, verifyBackup,
+} from '../src/store/backup.js';
 import { MemoryStore } from '../src/store/memory.js';
 import { generateApiKey } from '../src/auth/keys.js';
 
@@ -29,6 +44,10 @@ const API_PORT = 3170;
 const API = `http://127.0.0.1:${API_PORT}`;
 const AUTH_PORT = 3171;
 const AUTH_API = `http://127.0.0.1:${AUTH_PORT}`;
+const RESTORE_PORT = 3172;
+const RESTORE_API = `http://127.0.0.1:${RESTORE_PORT}`;
+const AUTH_RESTORE_PORT = 3173;
+const AUTH_RESTORE_API = `http://127.0.0.1:${AUTH_RESTORE_PORT}`;
 const OPERATOR_KEY = 'rvn_operator-testkey-0123456789abcdef';
 
 let failures = 0;
@@ -150,11 +169,81 @@ async function main(): Promise<void> {
     empty.audit.proof.headHash === null && empty.audit.proof.firstSeq === null &&
     verifyBackup(empty).valid, empty.audit.proof);
 
+  // ---- 0b. restore units ----
+  const target = new MemoryStore();
+  check('fresh store has no restore blockers (seeded default policy aside)',
+    (await backupRestoreBlockers(target)).length === 0);
+  const restoreResult = await restoreBackup(target, JSON.parse(JSON.stringify(backup)));
+  check('restore reports counts and checksum',
+    restoreResult.checksum === backup.checksum && restoreResult.counts.intents === 1);
+  const reexported = await buildBackup(target, 9999);
+  check('restored store re-exports byte-identically (same checksum)',
+    reexported.checksum === backup.checksum,
+    { before: backup.counts, after: reexported.counts });
+  const appended = await target.audit.append('BACKUP_RESTORED', 'backup', '*', {});
+  check('append after restore chains from the restored head',
+    appended.seq === 2 && appended.prevHash === backup.audit.proof.headHash &&
+    (await target.audit.verify()) === -1);
+  let secondRestore: unknown = null;
+  try {
+    await restoreBackup(target, JSON.parse(JSON.stringify(backup)));
+  } catch (err) {
+    secondRestore = err;
+  }
+  check('second restore refuses as non-empty, naming blockers',
+    secondRestore instanceof BackupRestoreError && secondRestore.code === 'not_empty' &&
+    (secondRestore.blockers ?? []).some((b) => b.startsWith('auditEntries')),
+    secondRestore);
+
+  const target2 = new MemoryStore();
+  let invalidRestore: unknown = null;
+  try {
+    await restoreBackup(target2, edited);
+  } catch (err) {
+    invalidRestore = err;
+  }
+  check('tampered document refuses as invalid and writes nothing',
+    invalidRestore instanceof BackupRestoreError && invalidRestore.code === 'invalid' &&
+    (await backupRestoreBlockers(target2)).length === 0);
+  await restoreBackup(target2, JSON.parse(JSON.stringify(backup)));
+  check('corrected restore still lands after the refusal',
+    (await target2.audit.verify()) === -1 && (await target2.intents.all()).length === 1);
+
+  // A resealed document (checksum recomputed) with duplicate key ids must
+  // still be caught — by shape validation, before any write.
+  const duped = JSON.parse(JSON.stringify(backup));
+  duped.apiKeys.push({ ...duped.apiKeys[0] });
+  duped.counts.apiKeys = duped.apiKeys.length;
+  const { checksum: _old, ...dupedRest } = duped;
+  duped.checksum = createHash('sha256').update(canonicalJson(dupedRest)).digest('hex');
+  check('resealed duplicate document passes the seal', verifyBackup(duped).valid);
+  const target3 = new MemoryStore();
+  let dupRestore: unknown = null;
+  try {
+    await restoreBackup(target3, duped);
+  } catch (err) {
+    dupRestore = err;
+  }
+  check('duplicate ids refuse as invalid, target untouched',
+    dupRestore instanceof BackupRestoreError && dupRestore.code === 'invalid' &&
+    (dupRestore.problems ?? []).some((p) => p.includes('duplicate api key id')) &&
+    (await backupRestoreBlockers(target3)).length === 0, dupRestore);
+
+  const customized = new MemoryStore();
+  const defaultPol = (await customized.policies.get('*'))!;
+  await customized.policies.set({ ...defaultPol, decisionTtlSeconds: 61 });
+  check('customized default policy blocks restore',
+    (await backupRestoreBlockers(customized)).some((b) => b.startsWith('policies')));
+
   // ---- 1. booted API integration ----
+  let exportedDoc: any = null;
+  let agentRawKey = '';
+  let agentAddress = '';
   const api = await bootApi(API_PORT);
   const { get, post, put } = makeReq(API);
   try {
     const address = (await get('/v1/wallet/address/agent-1')).json?.address as string;
+    agentAddress = address;
     const policy1 = (await get('/v1/policies/agent-1')).json;
     await put('/v1/policies/agent-1', { ...policy1, agentId: 'agent-1', allowedDestinations: [address] });
     const issue = await post('/v1/assets/issue', {
@@ -163,6 +252,7 @@ async function main(): Promise<void> {
     check('issue ALLOWs', issue.status === 200 && issue.json.decision?.kind === 'ALLOW', issue.json);
     const issued = await post('/v1/admin/api-keys', { agentId: 'agent-1' });
     check('api key issued', issued.status === 200 && !!issued.json.key, issued.json);
+    agentRawKey = issued.json.key as string;
 
     const exp = await get('/v1/admin/backup/export');
     check('export 200 and verifies', exp.status === 200 && verifyBackup(exp.json).valid,
@@ -180,8 +270,43 @@ async function main(): Promise<void> {
         e.detail?.checksum === exp.json.checksum) && verifyBackup(exp2.json).valid);
     const audit = await get('/v1/audit');
     check('live chain still valid after exports', audit.json?.chainValid === true, audit.json);
+    exportedDoc = exp2.json;
   } finally {
     api.kill();
+  }
+
+  // ---- 1b. booted-API restore into a fresh store ----
+  const restoreApi = await bootApi(RESTORE_PORT);
+  try {
+    const r = makeReq(RESTORE_API);
+    const bad = await r.post('/v1/admin/backup/restore', { version: 1 });
+    check('invalid document 400s with the verification verdict',
+      bad.status === 400 && bad.json?.verification?.valid === false, bad.json);
+    const restored = await r.post('/v1/admin/backup/restore', exportedDoc);
+    check('export restores into the fresh store, chain valid',
+      restored.status === 200 && restored.json?.restored === true &&
+      restored.json?.chainValid === true &&
+      restored.json?.checksum === exportedDoc.checksum, restored.json);
+    const audit = await r.get('/v1/audit?limit=5');
+    const restoredEntry = audit.json?.entries?.find((e: any) => e.kind === 'BACKUP_RESTORED');
+    check('BACKUP_RESTORED chains onto the restored head',
+      audit.json?.chainValid === true && !!restoredEntry &&
+      restoredEntry.prevHash === exportedDoc.audit.proof.headHash &&
+      restoredEntry.detail?.checksum === exportedDoc.checksum, audit.json);
+    const history = await r.get('/v1/intents?agentId=agent-1');
+    check('restored intent history is live',
+      history.json?.intents?.some((e: any) => e.intent?.assetName === 'BACKUPTEST'),
+      history.json);
+    const restoredPolicy = await r.get('/v1/policies/agent-1');
+    check('restored policy is live (allowlist intact)',
+      (restoredPolicy.json?.allowedDestinations ?? []).includes(agentAddress),
+      restoredPolicy.json);
+    const again = await r.post('/v1/admin/backup/restore', exportedDoc);
+    check('re-restore 409s as non-empty, naming blockers',
+      again.status === 409 && Array.isArray(again.json?.blockers) &&
+      again.json.blockers.length > 0, again.json);
+  } finally {
+    restoreApi.kill();
   }
 
   // ---- 2. auth-on leg ----
@@ -198,8 +323,32 @@ async function main(): Promise<void> {
     const exp = await operator.get('/v1/admin/backup/export');
     check('auth-on: operator exports and it verifies',
       exp.status === 200 && verifyBackup(exp.json).valid, exp.status);
+    check('auth-on: keyless restore 401, per-agent key restore 403',
+      (await keyless.post('/v1/admin/backup/restore', exportedDoc)).status === 401 &&
+      (await agentKey.post('/v1/admin/backup/restore', exportedDoc)).status === 403);
+    const refused = await operator.post('/v1/admin/backup/restore', exportedDoc);
+    check('auth-on: operator restore into the used store 409s',
+      refused.status === 409 && Array.isArray(refused.json?.blockers), refused.json);
   } finally {
     authApi.kill();
+  }
+
+  // ---- 3. auth-on restore-first leg: the restored key then works ----
+  const authRestoreApi = await bootApi(AUTH_RESTORE_PORT, { RVN_OPERATOR_API_KEY: OPERATOR_KEY });
+  try {
+    const operator = makeReq(AUTH_RESTORE_API, OPERATOR_KEY);
+    const restored = await operator.post('/v1/admin/backup/restore', exportedDoc);
+    check('auth-on: operator restores into the fresh store',
+      restored.status === 200 && restored.json?.chainValid === true, restored.json);
+    const restoredKey = makeReq(AUTH_RESTORE_API, agentRawKey);
+    const ownPolicy = await restoredKey.get('/v1/policies/agent-1');
+    check('restored per-agent key authenticates for its own agent',
+      ownPolicy.status === 200 &&
+      (ownPolicy.json?.allowedDestinations ?? []).includes(agentAddress), ownPolicy.json);
+    check('auth-on: keyless export still 401 after restore',
+      (await makeReq(AUTH_RESTORE_API).get('/v1/admin/backup/export')).status === 401);
+  } finally {
+    authRestoreApi.kill();
   }
 
   console.log(failures === 0 ? '\nbackup-test: all checks passed' : `\nbackup-test: ${failures} FAILURES`);

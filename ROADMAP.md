@@ -2035,7 +2035,7 @@ and logs the result in CHANGELOG.md.
   PASS); demo and every `test:*` suite still green. The approver
   activity stats item is complete; the next top item is store backup
   export.
-- [ ] **Store backup export** — Postgres is the durable backend, but
+- [x] **Store backup export** — Postgres is the durable backend, but
   there is no portable snapshot: add an operator export (policies,
   intents/decisions, audit chain with its verification proof, dead
   letters, key hashes) to a single JSON document and a matching
@@ -2070,6 +2070,47 @@ and logs the result in CHANGELOG.md.
     `pnpm build` clean, `pnpm demo` green, `pnpm mcp-smoke` all green.
     Remainder: restore-into-empty-store (verify, refuse a non-empty
     target, replay every seam, audit the restore).
+  - [x] 2026-12-18 — v0.64.0 backup restore (slice 2, item complete):
+    new `POST /v1/admin/backup/restore` (operator key only via the admin
+    gate, 64 MiB body limit) replays an export document into this store
+    — but only into an empty one. `restoreBackup()` in
+    `src/store/backup.ts` verifies the seal first (`verifyBackup`:
+    checksum, chain, proof, counts), then shape-validates every record
+    (field types, decimal-string ledger quantities, strictly increasing
+    audit seqs, duplicate ids/hashes — so even a resealed hand-crafted
+    document cannot conflict halfway), then refuses a non-empty target
+    with 409 naming the blockers per seam. "Empty" allows the seeded
+    default `*` policy and nothing else — a customized default, one
+    audit entry (a failed auth attempt counts), or one wallet blocks —
+    so restore is the first write on a new host. A refusal writes
+    nothing, deliberately not even an audit entry, which would itself
+    block the corrected retry. Replay order: policies, history (oldest
+    first, per-agent limit keeping every restored version),
+    intents/decisions, ledger spends, rate-limit buckets, API keys
+    (revoked stay revoked), wallets, dead letters, and finally the
+    audit chain verbatim via a new `AuditStore.restore()` seam (memory
+    + Postgres: one advisory-locked transaction, partitions created per
+    restored month, throws over a non-empty log); the server then
+    reloads the in-memory rate limiter from the restored buckets and
+    appends `BACKUP_RESTORED` (new audit kind) onto the restored head.
+    One restore at a time (in-process guard, concurrent attempt 409s);
+    no cross-seam transaction — a mid-replay write failure leaves a
+    partial restore the non-empty guard refuses to merge into (wipe and
+    retry). No new MCP/LangChain tool: operator-only, like export; the
+    OpenAPI spec gained the route (drift test covers it). Verified by
+    extending `pnpm test:backup` (now 43 checks: fresh-store blockers,
+    restored store re-exports byte-identically, append chains from the
+    restored head, second restore 409s, tampered document writes
+    nothing and the corrected restore lands, resealed duplicate ids
+    caught, customized default blocks; booted-API restore with
+    BACKUP_RESTORED chaining and live policy/intent state; auth-on
+    401/403/used-store 409, and a restore-first leg where the restored
+    per-agent key authenticates), an audit-restore refusal check in
+    `pnpm test:store` (both backends), `pnpm build` clean, `pnpm demo`
+    green, `pnpm mcp-smoke` all green (164 checks), all 47
+    `demo/*-test.ts` suites swept exit 0, `pnpm test:langchain` ALL
+    GREEN (112 PASS). The store backup item is complete; the next top
+    item is policy change impact preview.
 - [ ] **Policy change impact preview** — PUT replaces a policy blind:
   add a preview that re-evaluates the agent's recent intents under the
   proposed policy and reports how many decisions would have changed

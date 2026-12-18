@@ -96,6 +96,7 @@ verifies clean.
 | GET | `/v1/admin/api-keys` | list issued keys (operator key only; prefixes and timestamps, never hashes) |
 | POST | `/v1/admin/api-keys/:id/revoke` | revoke a key immediately (operator key only) |
 | GET | `/v1/admin/backup/export` | sealed store backup document: every durable seam + audit chain proof + SHA-256 checksum (operator key only; contains key hashes — store like a secret) |
+| POST | `/v1/admin/backup/restore` | restore a backup document into an empty store: verified first, refuses a non-empty target with 409 + blockers (operator key only) |
 
 Policy defaults (`src/policy/presets.ts`): per-issue cap 100k units, approval above
 10k, 24h issue budget 500k, transfers to unknown destinations require approval,
@@ -194,7 +195,7 @@ read purity as `/v1/metrics`. The MCP `get_approver_stats` tool and the
 LangChain `get_approver_stats()` method/tool expose the same payload.
 Verify with `pnpm test:approver-stats`.
 
-## Store backup export
+## Store backup export & restore
 
 `GET /v1/admin/backup/export` (operator key only) returns one sealed
 JSON document with every durable seam — policies and their superseded
@@ -210,8 +211,27 @@ The export is audited as `BACKUP_EXPORTED` after the snapshot, so the
 document never contains its own export entry. Archived audit slices
 are not included; the proof's `prevHash` names where the retained
 chain starts. Reads are sequential across seams, not one cross-table
-transaction — quiesce writes for an exact cut. Restore into an empty
-store is the next slice. Verify with `pnpm test:backup`.
+transaction — quiesce writes for an exact cut.
+
+`POST /v1/admin/backup/restore` (operator key only) takes that document
+as the body and replays it into this store — but only into an empty
+one. The seeded default `*` policy does not block; anything else does
+(a customized default, one audit entry — a failed auth attempt counts
+— one wallet), and the 409 names the blockers, so make the restore the
+first write on a new host, before the API serves traffic. The document
+is verified first (checksum, chain, proof, counts, plus record shapes
+and duplicate ids, so even a resealed hand-crafted document cannot
+conflict halfway through); an invalid document is a 400 and a refusal
+writes nothing — not even an audit entry, which would itself make the
+target non-empty and block the corrected retry. On success every seam
+is replayed (revoked keys stay revoked), the audit chain is restored
+verbatim, the rate limiter reloads the restored buckets, and
+`BACKUP_RESTORED` is appended onto the restored head. There is no
+cross-seam transaction: a write failure mid-replay leaves a partial
+restore, and the non-empty guard then refuses a retry onto it — wipe
+the target and restore again. Like the api-key admin surface, neither
+route has an MCP/LangChain tool; backup is operator-only, never
+agent-facing. Verify with `pnpm test:backup`.
 
 ## Balance-aware simulate
 

@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.63.0',
+    version: '0.64.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -2040,6 +2040,49 @@ export const openApiDocument = {
           },
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
+        },
+      },
+    },
+    '/v1/admin/backup/restore': {
+      post: {
+        tags: ['Admin'],
+        summary: 'Restore a backup document into an empty store',
+        description:
+          'Operator key only. POST a document from GET /v1/admin/backup/export as the body. It is ' +
+          'verified first (checksum, audit chain, proof, counts, record shapes) and replayed into ' +
+          'this store only when the target is empty — the seeded default policy aside — so a ' +
+          'restore never merges into live state; make it the first write on a new host. A refusal ' +
+          'writes nothing (not even an audit entry, which would itself block the retry). On success ' +
+          'BACKUP_RESTORED is appended onto the restored chain head and the rate limiter reloads ' +
+          'the restored buckets.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': { schema: { $ref: '#/components/schemas/StoreBackup' } },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Restored; counts per seam and the restored chain verdict.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['restored', 'checksum', 'counts', 'chainValid'],
+                  properties: {
+                    restored: { type: 'boolean' },
+                    checksum: { type: 'string' },
+                    counts: { type: 'object' },
+                    chainValid: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
+          '400': { description: 'The document failed verification (verification + problems in the body).', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+          '409': { description: 'Target store is not empty (blockers in the body), or a restore is already in progress.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
         },
       },
     },

@@ -108,6 +108,13 @@ export interface AuditStore {
    * src/audit/archive.ts) — prune on its own loses history.
    */
   prune(beforeSeq: number): Promise<number>;
+  /**
+   * Restore entries verbatim (seq, hashes, timestamps) into an empty log
+   * (v0.64.0 backup restore). Throws when the log already holds entries;
+   * the caller must have verified the chain first. Future appends chain
+   * from the restored head.
+   */
+  restore(entries: AuditEntry[]): Promise<void>;
 }
 
 /**

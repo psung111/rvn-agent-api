@@ -136,6 +136,9 @@ class MemoryAuditStore implements AuditStore {
   async prune(beforeSeq: number): Promise<number> {
     return this.log.prune(beforeSeq);
   }
+  async restore(entries: AuditEntry[]): Promise<void> {
+    this.log.restore(entries);
+  }
 }
 
 class MemoryRateLimitStore implements RateLimitStore {

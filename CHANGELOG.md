@@ -1,4 +1,78 @@
 # Changelog
+## 2026-12-18 — v0.64.0 (Store backup restore, slice 2 — item complete)
+
+- Store backup restore: the v0.63.0 export document now has its matching
+  restore path, so moving hosts is export → boot fresh → restore. New
+  `POST /v1/admin/backup/restore` (operator key only via the existing
+  admin gate, 64 MiB body limit since a real backup outgrows Fastify's
+  1 MiB default) takes the document as the body. `restoreBackup()` in
+  `src/store/backup.ts` verifies the seal first (`verifyBackup`:
+  checksum, audit chain, proof, counts), then shape-validates every
+  record — field types, decimal-string ledger quantities, strictly
+  increasing audit seqs, duplicate policy/intent/key/wallet/dead-letter
+  ids and key hashes — so even a resealed hand-crafted document cannot
+  conflict halfway through the replay, and refuses a non-empty target
+  with 409 naming the blockers per seam (`backupRestoreBlockers()`).
+  "Empty" allows the seeded default `*` policy and nothing else: a
+  customized default, one audit entry (a failed auth attempt counts),
+  or one wallet blocks, so restore is the first write on a new host,
+  before the API serves traffic. A refusal writes nothing — deliberately
+  not even an audit entry, which would itself make the target non-empty
+  and block the corrected retry. Replay: policies, superseded history
+  (oldest first, with a per-agent limit that keeps every restored
+  version), intents/decisions, ledger spends, rate-limit buckets, API
+  keys (revoked ones included, so they stay revoked), wallet addresses,
+  dead letters, and finally the audit chain verbatim through a new
+  `AuditStore.restore()` seam — memory `AuditLog.restore()` and a
+  Postgres replay in one advisory-locked transaction that creates a
+  partition per restored month; both throw over a non-empty log. The
+  server then reloads the in-memory rate limiter from the restored
+  buckets (the gate reads memory, not the store) and appends
+  `BACKUP_RESTORED` (new audit kind) onto the restored chain head, so
+  the restore itself is in-chain. One restore at a time (in-process
+  guard; a concurrent attempt 409s). No cross-seam transaction: a write
+  failure mid-replay leaves a partial restore that the non-empty guard
+  refuses to merge into — wipe the target and restore again.
+- No new MCP/LangChain tool: like export and the api-key admin surface,
+  restore is operator-only and never agent-facing. The OpenAPI spec
+  gained the route (the drift test covers it; its probe POSTs `{}` and
+  gets the 400 verification verdict). `initialize` now reports server
+  version 0.64.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and the "Store backup export" section is now "Store backup export &
+  restore". The mcp-smoke and mcp-auth version assertions moved to
+  0.64.0.
+- New checks: `pnpm test:backup` extended (now 43 checks — restore
+  units: fresh store has no blockers, a restored store re-exports
+  byte-identically at the same exportedAtMs (same checksum), an append
+  chains from the restored head, a second restore refuses as non-empty
+  naming blockers, a tampered document writes nothing and the corrected
+  restore still lands, a resealed document with duplicate key ids is
+  caught by shape validation with the target untouched, a customized
+  default policy blocks; a booted-API leg — invalid document 400s
+  without polluting the fresh store, the export restores with
+  `BACKUP_RESTORED` chaining onto the restored head, intent history and
+  policy allowlist live, re-restore 409s; auth-on legs — keyless 401,
+  per-agent key 403, operator restore into the used store 409s, and a
+  restore-first leg on a fresh auth-on API where the restored per-agent
+  key then authenticates for its own agent), plus an audit-restore
+  refusal check in `pnpm test:store` (both backends). `pnpm build`
+  clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit
+  chain valid), `pnpm mcp-smoke` all green (164 checks), all 47
+  `demo/*-test.ts` suites swept individually, exit 0 each, plus
+  `pnpm test:langchain` ALL GREEN (112 PASS).
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`, `node_modules/.bin/tsx`,
+  plus a fresh venv Python with langchain-core for the adapter test);
+  `package.json` scripts are unchanged in content. No local Postgres on
+  this VM, so the Postgres live legs (including the new audit-restore
+  replay) were skipped, as in recent sessions; the replay follows the
+  append path's advisory lock and partition DDL, and the memory leg plus
+  the store suite's shared refusal assertion cover the semantics. The
+  slice needs no migration.
+- The store backup item is complete; the backlog still holds six items,
+  so none were appended. The next top item is policy change impact
+  preview.
 ## 2026-12-17 — v0.63.0 (Store backup export, slice 1 — item partial)
 
 - Store backup export: moving hosts no longer means hand-copying

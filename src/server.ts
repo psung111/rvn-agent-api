@@ -67,7 +67,7 @@ import {
   type RvnPolicy,
 } from './policy/index.js';
 import { storeFromEnv, type Store } from './store/index.js';
-import { buildBackup } from './store/backup.js';
+import { BackupRestoreError, buildBackup, restoreBackup } from './store/backup.js';
 import { computeMetrics, type OpsMetrics } from './ops/metrics.js';
 import { computeApproverStats } from './ops/approver-stats.js';
 import { renderPrometheusMetrics } from './ops/prometheus.js';
@@ -2919,7 +2919,7 @@ async function main() {
    * key only via the /v1/admin/* gate; treat the document like a secret.
    * The export is audited as BACKUP_EXPORTED after the snapshot is built,
    * so the document never contains its own export entry (the next export
-   * does). Restore-into-empty-store is the remainder of the roadmap item.
+   * does).
    */
   app.get('/v1/admin/backup/export', async () => {
     const backup = await buildBackup(store);
@@ -2929,6 +2929,57 @@ async function main() {
       chainValid: backup.audit.proof.brokenSeq === -1,
     });
     return backup;
+  });
+
+  /**
+   * Store backup restore (v0.64.0): POST a document from the export route
+   * and it is replayed into this store — but only into an empty one (the
+   * seeded default '*' policy aside), so a restore can never merge into
+   * or overwrite live state. The document is verified first (checksum,
+   * chain, proof, counts, record shapes): an invalid document is a 400,
+   * a non-empty target a 409 naming the blockers, and a refusal writes
+   * nothing — deliberately not even an audit entry, which would itself
+   * make the target non-empty and block the corrected retry. On success
+   * the in-memory rate limiter reloads the restored buckets (the gate
+   * reads memory, not the store), and BACKUP_RESTORED is appended onto
+   * the restored chain head. Operator key only via the admin gate; the
+   * body limit is raised because a real backup outgrows Fastify's 1 MiB
+   * default. One restore at a time; quiesce other writes, like export.
+   */
+  let restoreInProgress = false;
+  app.post('/v1/admin/backup/restore', { bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    if (restoreInProgress) {
+      return reply.code(409).send({ error: 'a backup restore is already in progress' });
+    }
+    restoreInProgress = true;
+    try {
+      const result = await restoreBackup(store, req.body);
+      const doc = req.body as { ratelimits?: Array<{ key: string; state: { tokens: number; updatedMs: number } }> };
+      for (const bucket of doc.ratelimits ?? []) rateLimiter.restore(bucket.key, bucket.state);
+      await store.audit.append('BACKUP_RESTORED', 'backup', '*', {
+        checksum: result.checksum,
+        counts: result.counts,
+        exportedAtMs: result.exportedAtMs,
+      });
+      return {
+        restored: true,
+        checksum: result.checksum,
+        counts: result.counts,
+        chainValid: (await store.audit.verify()) === -1,
+      };
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return reply.code(err.code === 'invalid' ? 400 : 409).send({
+          error: err.message,
+          ...(err.verification ? { verification: err.verification } : {}),
+          ...(err.problems?.length ? { problems: err.problems } : {}),
+          ...(err.blockers ? { blockers: err.blockers } : {}),
+        });
+      }
+      throw err;
+    } finally {
+      restoreInProgress = false;
+    }
   });
 
   /**

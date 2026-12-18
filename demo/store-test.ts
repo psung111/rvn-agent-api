@@ -202,6 +202,16 @@ async function runSuite(label: string, store: Store) {
   check('append after a prune chains onto the anchor',
     e3.seq === e2.seq + 1 && e3.prevHash === e2.hash, e3);
   check('chain verifies after append-on-pruned-chain', (await store.audit.verify()) === -1);
+  // Backup restore seam (v0.64.0): verbatim replay is refused over a
+  // non-empty log on both backends (the empty-log replay itself is
+  // covered by demo/backup-test.ts).
+  let auditRestoreRefused = false;
+  try {
+    await store.audit.restore([]);
+  } catch {
+    auditRestoreRefused = true;
+  }
+  check('audit restore over a non-empty log throws', auditRestoreRefused);
 
   // Rate-limit buckets: set/get/all round-trip (the v0.20.0 persistence seam).
   await store.ratelimits.set(`${label}-rl-agent`, { tokens: 0.5, updatedMs: 4242 });
