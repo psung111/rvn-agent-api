@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.64.0',
+    version: '0.65.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1829,6 +1829,53 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/policies/{agentId}/preview': {
+      post: {
+        tags: ['Policies'],
+        summary: 'Preview a policy change against recent intents',
+        description:
+          'Re-evaluates the agent\'s recent intents under a proposed policy — exactly one of ' +
+          '`policy` (the full document PUT would store, validated the same way) or `preset` ' +
+          'with optional `overrides` — and reports how many stored decisions would have ' +
+          'changed (zero-filled `transitions` keyed `STORED->PROPOSED`, plus the changed ' +
+          'intents newest first). The replay is chronological at each intent\'s own ' +
+          'requestedAtMs against a fresh issue ledger (a proposed ALLOW records its spend; ' +
+          'holds and denies record nothing) and the prior intents as the anomaly baseline. ' +
+          'Policy engine only: rate-limit, funding, IPFS, and restricted-tag gates are not ' +
+          'replayed, and the comparison is against the stored decision (which approval, ' +
+          'denial, or expiry may have rewritten). Read-only: nothing is stored, no audit ' +
+          'entry is written, the live policy is untouched. `limit` caps the recent window ' +
+          '(default 100, max 500). A non-operator key may only preview its own agent.',
+        parameters: [
+          { name: 'agentId', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  policy: { $ref: '#/components/schemas/RvnPolicy' },
+                  preset: { type: 'string', enum: ['conservative', 'balanced', 'permissive'] },
+                  overrides: { type: 'object', description: 'Per-agent policy field overrides (with preset).', additionalProperties: true },
+                  limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Recent intents to replay (default 100).' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Impact preview: counts, transitions, and the changed intents.',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/PolicyPreview' } } },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+        },
+      },
+    },
     '/v1/policies/{agentId}/history': {
       get: {
         tags: ['Policies'],
@@ -2288,6 +2335,79 @@ export const openApiDocument = {
           replacedBy: { type: 'string', enum: ['put', 'preset', 'rollback'], description: 'How it was replaced.' },
           preset: { type: 'string', description: 'Present when the version came from a preset apply: the preset that produced it.' },
           sourceVersionId: { type: 'string', description: 'Present when the version was replaced by a rollback: the version that was restored.' },
+        },
+      },
+      PolicyPreview: {
+        type: 'object',
+        description:
+          'Policy change impact preview (v0.65.0): the proposed policy replayed over the ' +
+          'agent\'s recent intents, compared against their stored decisions.',
+        required: ['agentId', 'evaluated', 'compared', 'withoutStoredDecision', 'changed', 'unchanged', 'transitions', 'byStoredKind', 'byProposedKind', 'changes', 'limit', 'proposedPolicy'],
+        properties: {
+          agentId: { type: 'string' },
+          evaluated: { type: 'integer', description: 'Intents replayed (the recent window).' },
+          compared: { type: 'integer', description: 'Replayed intents with a stored decision to compare against.' },
+          withoutStoredDecision: { type: 'integer', description: 'Replayed intents with no stored decision (in the replay, not compared).' },
+          changed: { type: 'integer', description: 'Compared intents whose verdict would change.' },
+          unchanged: { type: 'integer' },
+          transitions: {
+            type: 'object',
+            description: 'Zero-filled counts keyed STORED->PROPOSED, e.g. ALLOW->DENY.',
+            additionalProperties: { type: 'integer' },
+          },
+          byStoredKind: {
+            type: 'object',
+            required: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'],
+            properties: {
+              ALLOW: { type: 'integer' },
+              REQUIRE_APPROVAL: { type: 'integer' },
+              DENY: { type: 'integer' },
+            },
+          },
+          byProposedKind: {
+            type: 'object',
+            required: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'],
+            properties: {
+              ALLOW: { type: 'integer' },
+              REQUIRE_APPROVAL: { type: 'integer' },
+              DENY: { type: 'integer' },
+            },
+          },
+          changes: {
+            type: 'array',
+            description: 'Only the intents whose verdict would change, newest first.',
+            items: {
+              type: 'object',
+              required: ['intentId', 'kind', 'assetName', 'qtyBaseUnits', 'destination', 'requestedAtMs', 'stored', 'proposed'],
+              properties: {
+                intentId: { type: 'string' },
+                kind: { type: 'string', description: 'Intent kind, e.g. issue_asset.' },
+                assetName: { type: 'string' },
+                qtyBaseUnits: { type: 'string' },
+                destination: { type: 'string' },
+                requestedAtMs: { type: 'integer' },
+                stored: {
+                  type: 'object',
+                  required: ['kind', 'reasonCodes'],
+                  properties: {
+                    kind: { type: 'string', enum: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'] },
+                    reasonCodes: { type: 'array', items: { type: 'string' } },
+                  },
+                },
+                proposed: {
+                  type: 'object',
+                  required: ['kind', 'reasonCodes'],
+                  properties: {
+                    kind: { type: 'string', enum: ['ALLOW', 'REQUIRE_APPROVAL', 'DENY'] },
+                    reasonCodes: { type: 'array', items: { type: 'string' } },
+                    quorumRequired: { type: 'integer', description: 'Present when the proposed hold needs quorum.' },
+                  },
+                },
+              },
+            },
+          },
+          limit: { type: 'integer', description: 'The recent-window cap applied.' },
+          proposedPolicy: { $ref: '#/components/schemas/RvnPolicy' },
         },
       },
       SubmitResult: {

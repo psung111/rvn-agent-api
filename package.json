@@ -51,6 +51,7 @@
     "test:partition": "tsx demo/partition-test.ts",
     "test:per-address-assets": "tsx demo/per-address-asset-test.ts",
     "test:policy-history": "tsx demo/policy-history-test.ts",
+    "test:policy-preview": "tsx demo/policy-preview-test.ts",
     "test:presets": "tsx demo/preset-test.ts",
     "test:prometheus": "tsx demo/prometheus-test.ts",
     "test:qualifier-issue": "tsx demo/qualifier-issue-test.ts",
@@ -73,5 +74,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.64.0"
+  "version": "0.65.0"
 }

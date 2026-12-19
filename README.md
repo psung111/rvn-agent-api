@@ -85,6 +85,7 @@ verifies clean.
 | PUT | `/v1/policies/:agentId` | replace an agent's policy (the superseded policy is kept in history) |
 | GET | `/v1/policies/presets` | list the policy presets (conservative / balanced / permissive) |
 | POST | `/v1/policies/:agentId/preset` | apply a preset to an agent, with optional per-agent `overrides` |
+| POST | `/v1/policies/:agentId/preview` | preview a policy change: re-evaluate the agent's recent intents under a proposed `policy` (or `preset` + `overrides`) and report how many stored decisions would change (read-only; `limit` default 100, max 500) |
 | GET | `/v1/policies/:agentId/history` | superseded policy versions for an agent, newest first (`?limit=`, default 10) |
 | POST | `/v1/policies/:agentId/rollback` | restore a history version as the live policy (body: `versionId`); the replaced policy is archived, so a rollback is itself undoable |
 | GET | `/v1/ratelimit/:agentId` | rate-limit stats for an agent (read-only) |
@@ -194,6 +195,32 @@ write no entry, so neither inflates a count. Same auth treatment and
 read purity as `/v1/metrics`. The MCP `get_approver_stats` tool and the
 LangChain `get_approver_stats()` method/tool expose the same payload.
 Verify with `pnpm test:approver-stats`.
+
+## Policy change impact preview
+
+PUT replaces a policy blind. `POST /v1/policies/:agentId/preview`
+re-evaluates the agent's recent intents under a proposed policy —
+exactly one of `policy` (the full document PUT would store, validated
+the same way) or `preset` with optional `overrides` — and reports how
+many stored decisions would have changed: zero-filled `transitions`
+keyed `STORED->PROPOSED` (e.g. `ALLOW->DENY`), counts by stored and
+proposed kind, and the changed intents newest first with both verdicts
+and reason codes. `limit` caps the recent window (default 100, max
+500). The replay is chronological, each intent evaluated at its own
+`requestedAtMs` against a fresh issue ledger (a proposed ALLOW records
+its spend, as execution would; holds and denies record nothing) and
+the prior intents as the anomaly baseline. It is the policy engine
+only: rate-limit, funding, IPFS, and restricted-tag gates are not
+replayed (their at-the-time inputs are not recorded), and the
+comparison is against the stored decision, which approval, denial, or
+expiry may have rewritten since submit. Read-only in every sense that
+matters — nothing is stored, no audit entry is written, the live
+policy is untouched — so preview freely before committing. Same
+per-agent binding as the other policy routes; a read-only key cannot
+call it (POST needs the `write` scope, like simulate). The MCP
+`preview_policy_change` tool and the LangChain
+`preview_policy_change()` method/tool expose the same payload. Verify
+with `pnpm test:policy-preview`.
 
 ## Store backup export & restore
 

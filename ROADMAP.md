@@ -2111,11 +2111,53 @@ and logs the result in CHANGELOG.md.
     `demo/*-test.ts` suites swept exit 0, `pnpm test:langchain` ALL
     GREEN (112 PASS). The store backup item is complete; the next top
     item is policy change impact preview.
-- [ ] **Policy change impact preview** — PUT replaces a policy blind:
-  add a preview that re-evaluates the agent's recent intents under the
-  proposed policy and reports how many decisions would have changed
-  (ALLOW→hold, hold→DENY, …), so tightening a cap is an informed
-  change instead of a surprise.
+- [x] 2026-12-19 — v0.65.0 Policy change impact preview (item
+  complete): PUT no longer replaces a policy blind. New
+  `POST /v1/policies/:agentId/preview` takes exactly one of `policy`
+  (the full document PUT would store) or `preset` + optional
+  `overrides`, plus an optional `limit` (default 100, clamped 1..500),
+  and re-evaluates the agent's recent intents under the proposed
+  policy, reporting evaluated/compared counts, zero-filled
+  `transitions` keyed `STORED->PROPOSED` (ALLOW->DENY,
+  REQUIRE_APPROVAL->ALLOW, …), counts by stored/proposed kind, and the
+  changed intents newest first with both verdicts and reason codes
+  (a proposed quorum hold carries `quorumRequired`). New
+  `src/policy/preview.ts` — `previewPolicyImpact()` replays
+  chronologically, each intent at its own `requestedAtMs` against a
+  fresh in-memory issue ledger (a proposed ALLOW records its spend, as
+  execution would; holds/denies record nothing, mirroring the live
+  ledger) and the prior intents as the anomaly baseline; a
+  decision-less intent is replayed but not compared. Policy engine
+  only, stated in the route/README/OpenAPI: rate-limit, funding, IPFS,
+  and restricted-tag gates are not replayed (their at-the-time inputs
+  are not recorded), and the comparison is against the stored
+  decision, which approval/denial/expiry may have rewritten.
+  Read-only: nothing stored, no audit entry, live policy untouched.
+  Whole-document validation was extracted to
+  `src/policy/validate.ts` (`validatePolicyDocument`) and PUT now
+  shares it, so preview and PUT can never disagree — and the core qty
+  fields must now be non-negative integer decimal strings on PUT too
+  (previously a malformed string stored fine and would have crashed
+  the evaluator's BigInt on the next submit), destinations must be
+  string arrays, and `decisionTtlSeconds` a positive integer. New
+  `preview_policy_change` MCP tool (41 MCP tools) and LangChain client
+  method + tool (43 tools), keeping the "adapters cover every route"
+  invariant, and the OpenAPI spec gained the route plus a
+  `PolicyPreview` schema (the drift test covers them). Verified with
+  new `pnpm test:policy-preview` (`demo/policy-preview-test.ts`, 42
+  checks: budget-replay/hold-spends-nothing/decision-less/quorum
+  units, shared-validation units, a booted-API integration —
+  tightened cap flips ALLOW and hold to DENY, live policy previews
+  zero changes, permissive preset flips hold and DENY to ALLOW,
+  limit window/clamp, nine bad bodies 400, the same bad policy 400s
+  on PUT, read purity — plus an auth-on leg: keyless 401, read-scope
+  403, write-scope own-agent 200 / foreign 403, operator any agent),
+  a new MCP smoke section (40; 170 checks, all green against a fresh
+  API), and `pnpm test:langchain` (43 tools, client + tool preview
+  shape; 116 PASS); `pnpm build` clean, `pnpm demo` green, all 48
+  `demo/*-test.ts` suites swept individually, exit 0 each. The
+  backlog still holds five items, so none were appended. The next top
+  item is webhook test ping + payload versioning.
 - [ ] **Webhook test ping + payload versioning** — a receiver cannot
   verify its endpoint, secret, or signature handling until a real
   decision happens: add an operator-triggered `webhook.test` ping to

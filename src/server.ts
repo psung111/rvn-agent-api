@@ -46,14 +46,12 @@ import {
   newPolicyVersion,
   POLICY_PRESETS,
   policyHistoryLimitFromEnv,
+  previewPolicyImpact,
   rateLimitFromPolicy,
   rateLimitKindKey,
   rateLimitsPerKindFromPolicy,
   TokenBucket,
-  validateAnomalyFields,
-  validateQuorumFields,
-  validateRateLimitFields,
-  validateRateLimitKindFields,
+  validatePolicyDocument,
   type AnomalySignal,
   type Decision,
   type DecisionKind,
@@ -2768,43 +2766,77 @@ async function main() {
     const forbidden = await checkAgentParam(req, agentId);
     if (forbidden) return reply.code(403).send({ error: forbidden });
     const b = req.body as Partial<RvnPolicy>;
-    const required = [
-      'maxIssueQtyBaseUnits', 'approvalAboveIssueQtyBaseUnits', 'dailyIssueBudgetBaseUnits',
-      'maxTransferQtyBaseUnits', 'approvalAboveTransferQtyBaseUnits', 'allowedDestinations',
-      'blockedDestinations', 'assetNamePattern', 'decisionTtlSeconds',
-    ];
-    if (b.version !== 1 || b.agentId !== agentId) {
-      return reply.code(400).send({ error: 'policy needs version:1 and a matching agentId' });
-    }
-    for (const k of required) {
-      if ((b as Record<string, unknown>)[k] === undefined) {
-        return reply.code(400).send({ error: `missing policy field: ${k}` });
-      }
-    }
-    try {
-      new RegExp(b.assetNamePattern!);
-    } catch {
-      return reply.code(400).send({ error: 'assetNamePattern is not a valid regex' });
-    }
-    const rateLimitError = validateRateLimitFields(b);
-    if (rateLimitError) {
-      return reply.code(400).send({ error: rateLimitError });
-    }
-    const kindLimitError = validateRateLimitKindFields(b);
-    if (kindLimitError) {
-      return reply.code(400).send({ error: kindLimitError });
-    }
-    const anomalyError = validateAnomalyFields(b);
-    if (anomalyError) {
-      return reply.code(400).send({ error: anomalyError });
-    }
-    const quorumError = validateQuorumFields(b);
-    if (quorumError) {
-      return reply.code(400).send({ error: quorumError });
+    // Whole-document validation, shared with the impact preview
+    // (v0.65.0) so the two can never disagree about a policy.
+    const validationError = validatePolicyDocument(b, agentId);
+    if (validationError) {
+      return reply.code(400).send({ error: validationError });
     }
     await replacePolicy(agentId, b as RvnPolicy, 'put');
     await store.audit.append('DECISION', 'policy-update', agentId, { kind: 'POLICY_REPLACED' });
     return { policy: b };
+  });
+
+  /**
+   * Policy change impact preview (v0.65.0): re-evaluate the agent's
+   * recent intents under a proposed policy — the same document PUT
+   * would store, or a preset + overrides — and report how many stored
+   * decisions would have changed (ALLOW->hold, hold->DENY, ...), with
+   * the changed intents listed newest first. Read-only in every sense
+   * that matters: nothing is stored, no ledger spend is recorded, no
+   * audit entry is written, and the live policy is untouched, so an
+   * operator can preview freely before committing. The replay is the
+   * policy engine only (src/policy/preview.ts): rate-limit, funding,
+   * IPFS, and restricted-tag gates are not replayed, and the comparison
+   * is against the stored decision. `limit` caps the recent window
+   * (default 100, clamped 1..500 like the intent history query); a
+   * non-positive or non-integer limit is a 400. Same per-agent binding
+   * as the other policy routes; the method scope gate makes it a
+   * write-scope route, like simulate.
+   */
+  app.post('/v1/policies/:agentId/preview', async (req, reply) => {
+    const { agentId } = req.params as { agentId: string };
+    const forbidden = await checkAgentParam(req, agentId);
+    if (forbidden) return reply.code(403).send({ error: forbidden });
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const hasPolicy = b.policy !== undefined;
+    const hasPreset = b.preset !== undefined;
+    if (hasPolicy === hasPreset) {
+      return reply.code(400).send({
+        error: "preview needs exactly one of 'policy' (a full policy document) or 'preset' (with optional 'overrides')",
+      });
+    }
+    let proposed: RvnPolicy;
+    if (hasPreset) {
+      if (typeof b.preset !== 'string' || !b.preset) {
+        return reply.code(400).send({ error: "preset is required ('conservative', 'balanced' or 'permissive')" });
+      }
+      const overrides = b.overrides ?? {};
+      if (typeof overrides !== 'object' || Array.isArray(overrides)) {
+        return reply.code(400).send({ error: 'overrides must be an object of policy fields' });
+      }
+      try {
+        proposed = applyPreset(b.preset, agentId, overrides as Record<string, unknown>);
+      } catch (err) {
+        return reply.code(400).send({ error: (err as Error).message });
+      }
+    } else {
+      const validationError = validatePolicyDocument(b.policy, agentId);
+      if (validationError) {
+        return reply.code(400).send({ error: validationError });
+      }
+      proposed = b.policy as RvnPolicy;
+    }
+    let limit = 100;
+    if (b.limit !== undefined) {
+      if (typeof b.limit !== 'number' || !Number.isInteger(b.limit) || b.limit <= 0) {
+        return reply.code(400).send({ error: 'limit must be a positive integer' });
+      }
+      limit = Math.min(b.limit, 500);
+    }
+    const entries = await store.intents.query({ agentId, limit });
+    const preview = await previewPolicyImpact(agentId, entries, proposed);
+    return { ...preview, limit, proposedPolicy: proposed };
   });
 
   /**

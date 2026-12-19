@@ -1,4 +1,85 @@
 # Changelog
+## 2026-12-19 — v0.65.0 (Policy change impact preview, item complete)
+
+- Policy change impact preview: PUT no longer replaces a policy blind.
+  New `POST /v1/policies/:agentId/preview` takes exactly one of
+  `policy` (the full document PUT would store) or `preset` with
+  optional `overrides`, plus an optional `limit` (default 100, clamped
+  1..500; non-positive/fractional/string limits 400), and re-evaluates
+  the agent's recent intents under the proposed policy. The response
+  reports evaluated/compared/withoutStoredDecision counts, changed vs
+  unchanged, zero-filled `transitions` keyed `STORED->PROPOSED`
+  (ALLOW->DENY, REQUIRE_APPROVAL->ALLOW, …), counts by stored and
+  proposed kind, the changed intents newest first with both verdicts
+  and reason codes (a proposed quorum hold carries `quorumRequired`),
+  the applied limit, and the proposed policy. New
+  `src/policy/preview.ts` — `previewPolicyImpact()` replays
+  chronologically, each intent at its own `requestedAtMs` against a
+  fresh in-memory issue ledger and the prior intents as the anomaly
+  baseline, the same inputs the live submit path saw except the
+  policy: a proposed ALLOW records its spend (it would have executed),
+  holds and denies record nothing, mirroring the live ledger which is
+  written at execution time; a decision-less intent is replayed (its
+  spend counts) but never compared. Scope is stated plainly in the
+  route, README, and OpenAPI: policy engine only — rate-limit,
+  funding, IPFS, and restricted-tag gates are not replayed, since
+  their at-the-time inputs are not recorded — and the comparison is
+  against the stored decision, which approval, denial, or expiry may
+  have rewritten since submit. Read-only: nothing is stored, no
+  ledger spend is recorded, no audit entry is written, and the live
+  policy is untouched. Same per-agent binding as the other policy
+  routes; the method scope gate makes it a write-scope route, like
+  simulate.
+- Whole-document policy validation extracted to
+  `src/policy/validate.ts` (`validatePolicyDocument`) and PUT now
+  shares it, so preview and PUT can never disagree about a policy.
+  The shared validator is stricter than the old inline PUT checks in
+  three places, all previously-storable crash-or-nonsense values: the
+  five core qty fields must be non-negative integer decimal strings
+  (a malformed string used to store fine and would have crashed the
+  evaluator's BigInt on the agent's next submit), destination lists
+  must be arrays of strings, and `decisionTtlSeconds` must be a
+  positive integer.
+- New `preview_policy_change` MCP tool (41 MCP tools) and LangChain
+  client method + tool (43 tools), keeping the "adapters cover every
+  route" invariant, and the OpenAPI spec gained the route plus a
+  `PolicyPreview` schema (the drift test covers them). `initialize`
+  now reports server version 0.65.0 (`src/mcp.ts`, `package.json`,
+  `langchain_rvn/pyproject.toml`); README route table gained the row
+  and a new "Policy change impact preview" section documents the
+  semantics. The mcp-smoke and mcp-auth version assertions moved to
+  0.65.0.
+- New checks: `pnpm test:policy-preview`
+  (`demo/policy-preview-test.ts`, 42 checks — units: empty window,
+  chronological budget replay (second issue busts a tightened budget,
+  third ALLOWs again past the rolling 24h), a proposed hold recording
+  no spend, a decision-less intent replayed but not compared, a
+  proposed quorum hold, shared-validation rejections; a booted-API
+  integration — ALLOW + two holds + DENY seeded, tightened cap
+  previews ALLOW->DENY and REQUIRE_APPROVAL->DENY with changes newest
+  first, live policy previews zero changes, permissive preset
+  previews hold->ALLOW and DENY->ALLOW, limit window and clamp,
+  unknown agent evaluates zero, nine bad bodies 400, the same bad
+  policy 400s on PUT, read purity across audit count / live policy /
+  pending holds; plus an auth-on leg — keyless 401, read-scope 403,
+  write-scope own-agent 200 and foreign-agent 403, operator any
+  agent), a new MCP smoke section (40; 170 checks, all green against
+  a fresh API), and `pnpm test:langchain` (43 tools, client + tool
+  preview shape, neither-policy-nor-preset error; 116 PASS).
+  `pnpm build` clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL
+  → approve, audit chain valid), and all 48 `demo/*-test.ts` suites
+  swept individually, exit 0 each.
+- Environment note: no `pnpm` binary on this VM — verification ran the
+  direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:policy-preview`
+  script. No local Postgres on this VM, so the Postgres live legs
+  were skipped, as in recent sessions; the slice needs no migration
+  and reads through the existing `intents.query` seam.
+- The policy change impact preview item is complete; the backlog
+  still holds five items, so none were appended. The next top item is
+  webhook test ping + payload versioning.
 ## 2026-12-18 — v0.64.0 (Store backup restore, slice 2 — item complete)
 
 - Store backup restore: the v0.63.0 export document now has its matching

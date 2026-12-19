@@ -156,7 +156,7 @@ def main():
         # --- LangChain tools ---
         tools = get_tools(client)
         by_name = {t.name: t for t in tools}
-        check("42 tools built", len(tools) == 42, sorted(by_name))
+        check("43 tools built", len(tools) == 43, sorted(by_name))
         check("tool names cover every route",
               {"issue_asset", "reissue_asset", "issue_subasset", "issue_unique",
                "issue_restricted_asset", "issue_qualifier_asset",
@@ -164,7 +164,8 @@ def main():
                "add_tag", "remove_tag",
                "transfer_asset", "list_assets", "get_asset", "simulate_intent",
                "approve_intent", "deny_intent", "pending_intents", "list_intents", "get_policy",
-               "set_policy", "list_presets", "apply_preset", "get_policy_history",
+               "set_policy", "list_presets", "apply_preset", "preview_policy_change",
+               "get_policy_history",
                "rollback_policy", "get_ratelimit",
                "get_anomaly_stats", "get_metrics", "get_metrics_prometheus", "get_approver_stats",
                "get_wallet_balances",
@@ -254,6 +255,32 @@ def main():
               and tool_appr.get("totals", {}).get("total", 0) >=
               appr.get("totals", {}).get("total", 0),
               tool_appr)
+        # Policy change impact preview (v0.65.0): the agent has ALLOW
+        # intents on record; a cap below them previews ALLOW->DENY, and
+        # the live policy is untouched.
+        live_policy = client.get_policy()
+        preview = client.preview_policy_change(
+            policy={**live_policy, "maxIssueQtyBaseUnits": "1"})
+        check("client preview_policy_change: tightened cap flips ALLOWs to DENY",
+              preview.get("agentId") == AGENT
+              and preview.get("evaluated", 0) >= 1
+              and preview.get("transitions", {}).get("ALLOW->DENY", 0) >= 1
+              and preview.get("changed", 0) >= 1
+              and preview.get("proposedPolicy", {}).get("maxIssueQtyBaseUnits") == "1",
+              preview)
+        check("preview left the live policy untouched",
+              client.get_policy()["maxIssueQtyBaseUnits"]
+              == live_policy["maxIssueQtyBaseUnits"])
+        tool_preview = json.loads(by_name["preview_policy_change"].invoke(
+            {"preset": "permissive"}))
+        check("tool preview_policy_change: preset shape",
+              tool_preview.get("agentId") == AGENT
+              and "transitions" in tool_preview
+              and isinstance(tool_preview.get("changes"), list),
+              tool_preview)
+        tool_preview_bad = json.loads(by_name["preview_policy_change"].invoke({}))
+        check("tool preview_policy_change: neither policy nor preset errors",
+              tool_preview_bad.get("status") == 400, tool_preview_bad)
         balances = client.get_wallet_balances(AGENT)
         check("client get_wallet_balances: agent RVN below the 1,000,000 start, issued coins listed",
               balances.get("rvnBaseUnits", "").isdigit()

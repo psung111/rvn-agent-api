@@ -477,6 +477,48 @@ def build_tools(client: RvnApiClient) -> list:
             return _error(err)
 
     @tool
+    def preview_policy_change(
+        policy_json: str = "", preset: str = "", overrides_json: str = "", limit: int = 0
+    ) -> str:
+        """Preview a policy change before committing it: re-evaluates the
+        calling agent's recent intents under a proposed policy — exactly
+        one of policy_json (a full policy document, as for set_policy) or
+        preset (conservative / balanced / permissive, with optional
+        overrides_json) — and reports how many stored decisions would
+        have changed (transitions keyed STORED->PROPOSED) with the changed
+        intents listed. Read-only: nothing is stored, the live policy is
+        untouched. limit 0 means the server default (100, max 500)."""
+        body: dict[str, Any] = {}
+        try:
+            if policy_json:
+                policy = json.loads(policy_json)
+                if not isinstance(policy, dict):
+                    return json.dumps({"error": "policy_json must be a JSON object"})
+                body["policy"] = policy
+            if preset:
+                body["preset"] = preset
+            if overrides_json:
+                overrides = json.loads(overrides_json)
+                if not isinstance(overrides, dict):
+                    return json.dumps(
+                        {"error": "overrides_json must be a JSON object"}
+                    )
+                body["overrides"] = overrides
+        except (ValueError, TypeError) as err:
+            return json.dumps({"error": f"invalid JSON argument: {err}"})
+        try:
+            return _dump(
+                client.preview_policy_change(
+                    policy=body.get("policy"),
+                    preset=body.get("preset"),
+                    overrides=body.get("overrides"),
+                    limit=limit if limit else None,
+                )
+            )
+        except RvnApiError as err:
+            return _error(err)
+
+    @tool
     def get_policy_history(limit: int = 0) -> str:
         """List the calling agent's superseded policy versions, newest
         first. Pass a versionId from here to rollback_policy to undo a
@@ -736,6 +778,7 @@ def build_tools(client: RvnApiClient) -> list:
         set_policy,
         list_presets,
         apply_preset,
+        preview_policy_change,
         get_policy_history,
         rollback_policy,
         get_ratelimit,

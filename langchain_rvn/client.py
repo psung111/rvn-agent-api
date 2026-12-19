@@ -553,6 +553,33 @@ class RvnApiClient:
             {"preset": preset, "overrides": overrides or {}},
         )
 
+    def preview_policy_change(
+        self,
+        policy: Optional[dict[str, Any]] = None,
+        preset: Optional[str] = None,
+        overrides: Optional[dict[str, Any]] = None,
+        limit: Optional[int] = None,
+        agent_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Preview a policy change (v0.65.0): re-evaluate the agent's
+        recent intents under a proposed policy (exactly one of policy /
+        preset) and report how many stored decisions would have changed.
+        Read-only — nothing is stored and the live policy is untouched."""
+        body: dict[str, Any] = {}
+        if policy is not None:
+            body["policy"] = policy
+        if preset is not None:
+            body["preset"] = preset
+        if overrides is not None:
+            body["overrides"] = overrides
+        if limit is not None:
+            body["limit"] = limit
+        return self._call(
+            "POST",
+            f"/v1/policies/{agent_id or self.agent_id}/preview",
+            body,
+        )
+
     def get_policy_history(
         self, agent_id: Optional[str] = None, limit: Optional[int] = None
     ) -> dict[str, Any]:

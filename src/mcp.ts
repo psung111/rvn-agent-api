@@ -26,6 +26,7 @@
  *   - set_policy       -> PUT  /v1/policies/:agentId
  *   - list_presets     -> GET  /v1/policies/presets
  *   - apply_preset     -> POST /v1/policies/:agentId/preset
+ *   - preview_policy_change -> POST /v1/policies/:agentId/preview
  *   - get_ratelimit    -> GET  /v1/ratelimit/:agentId
  *   - get_anomaly_stats -> GET /v1/anomaly/:agentId
  *   - get_metrics      -> GET  /v1/metrics
@@ -530,6 +531,35 @@ const TOOLS: ToolDef[] = [
         },
       },
       required: ['preset'],
+    },
+  },
+  {
+    name: 'preview_policy_change',
+    description:
+      'Preview a policy change before committing it (POST /v1/policies/:agentId/preview, v0.65.0): ' +
+      're-evaluates the agent\'s recent intents under a proposed policy — exactly one of `policy` ' +
+      '(the full document set_policy would store) or `preset` with optional `overrides` — and ' +
+      'reports how many stored decisions would have changed (transitions keyed STORED->PROPOSED, ' +
+      'e.g. ALLOW->DENY) with the changed intents listed newest first. Read-only: nothing is ' +
+      'stored, no audit entry is written, the live policy is untouched. Policy engine only — ' +
+      'rate-limit, funding, IPFS, and restricted-tag gates are not replayed. `limit` caps the ' +
+      'recent window (default 100, max 500). Use it before set_policy / apply_preset so ' +
+      'tightening a cap is an informed change instead of a surprise.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Agent identity (default: agent-1)' },
+        policy: {
+          type: 'object',
+          description: 'Full proposed policy document (same shape as set_policy); agentId is forced to match. Mutually exclusive with preset.',
+        },
+        preset: { type: 'string', description: "Preset id to preview instead of a full policy: 'conservative', 'balanced', or 'permissive'" },
+        overrides: {
+          type: 'object',
+          description: 'Optional per-agent overrides for the preset, e.g. { allowedDestinations: ["<address>"] }',
+        },
+        limit: { type: 'number', description: 'Recent intents to replay (default 100, max 500)' },
+      },
     },
   },
   {
@@ -1127,6 +1157,21 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<To
       });
       return textResult({ httpStatus: status, ...((body ?? {}) as object) }, status >= 400);
     }
+    case 'preview_policy_change': {
+      const agentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : 'agent-1';
+      const body: Record<string, unknown> = {};
+      if (args.policy !== undefined) {
+        body.policy = { ...((args.policy ?? {}) as Record<string, unknown>), agentId };
+      }
+      if (args.preset !== undefined) body.preset = args.preset;
+      if (args.overrides !== undefined) body.overrides = args.overrides;
+      if (typeof args.limit === 'number') body.limit = args.limit;
+      const { status, body: result } = await api(`/v1/policies/${encodeURIComponent(agentId)}/preview`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return textResult({ httpStatus: status, ...((result ?? {}) as object) }, status >= 400);
+    }
     case 'get_policy_history': {
       const agentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : 'agent-1';
       const limit = typeof args.limit === 'number' ? `?limit=${encodeURIComponent(String(args.limit))}` : '';
@@ -1293,7 +1338,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.64.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.65.0' },
       });
     }
     case 'notifications/initialized':

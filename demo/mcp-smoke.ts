@@ -70,6 +70,11 @@
  *       demo/dead-letter-test.ts)
  *   38. intent history via MCP (v0.59.0): list_intents shape, decision
  *       filter, limit, agent filter, unknown kind errors
+ *   39. approver activity stats via MCP (v0.62.0): get_approver_stats
+ *       totals, busiest-first ordering, windowHours
+ *   40. policy change impact preview via MCP (v0.65.0):
+ *       preview_policy_change with a tightened cap and with a preset,
+ *       both-at-once errors, live policy untouched
  *
  * Usage: pnpm mcp-smoke   (API must be running, default http://localhost:3001)
  */
@@ -511,7 +516,7 @@ async function main(): Promise<void> {
   // Decision schema carries the full reason-code enum.
   const spec = await toolCall('get_openapi', {});
   check('get_openapi via MCP returns the OpenAPI 3.0.3 contract at the package version',
-    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.64.0' &&
+    spec.ok && spec.body.openapi === '3.0.3' && spec.body.info?.version === '0.65.0' &&
     typeof spec.body.paths === 'object' && '/v1/assets/issue' in spec.body.paths &&
     '/v1/openapi.json' in spec.body.paths && '/v1/docs' in spec.body.paths &&
     '/v1/metrics/prometheus' in spec.body.paths &&
@@ -523,7 +528,7 @@ async function main(): Promise<void> {
   const docs = await toolCall('get_docs', {});
   check('get_docs via MCP returns the docs HTML at the package version',
     docs.ok && docs.body.httpStatus === 200 && typeof docs.body.html === 'string' &&
-    docs.body.html.includes(`<title>rvn-agent-api 0.64.0 — API docs</title>`) &&
+    docs.body.html.includes(`<title>rvn-agent-api 0.65.0 — API docs</title>`) &&
     docs.body.html.includes('/v1/assets/issue') && docs.body.html.includes('/v1/docs') &&
     docs.body.html.includes('<h2>Decision model</h2>') &&
     docs.body.html.includes('<code>RATE_LIMIT_EXCEEDED</code>'), docs.body.html?.slice(0, 200));
@@ -913,6 +918,42 @@ async function main(): Promise<void> {
     apprWeek.ok && apprWeek.body.windowHours === 168 &&
       apprWeek.body.totals?.total >= apprStats.body.totals?.total,
     apprWeek.body.totals);
+
+  // 40. policy change impact preview via MCP (v0.65.0) — a fresh agent
+  // with one ALLOW issue; a tightened cap would have denied it.
+  check('tools/list includes preview_policy_change', names.includes('preview_policy_change'), names);
+  const pvAgent = 'preview-smoke';
+  const pvWallet = (await toolCall('get_wallet_address', { agentId: pvAgent })).body.address;
+  await toolCall('apply_preset', {
+    agentId: pvAgent, preset: 'balanced', overrides: { allowedDestinations: [pvWallet] },
+  });
+  const pvIssue = await toolCall('issue_asset', {
+    agentId: pvAgent, name: 'SMOKEPREV', qty: '1000', toAddress: pvWallet,
+  });
+  check('preview agent issue ALLOWs', pvIssue.ok && pvIssue.body.decision?.kind === 'ALLOW', pvIssue.body);
+  const pvPolicy = (await toolCall('get_policy', { agentId: pvAgent })).body;
+  const { httpStatus: _pvStatus, ...pvDoc } = pvPolicy;
+  const pvTight = await toolCall('preview_policy_change', {
+    agentId: pvAgent, policy: { ...pvDoc, maxIssueQtyBaseUnits: '500' },
+  });
+  check('preview_policy_change tightened cap: ALLOW->DENY, 1 changed',
+    pvTight.ok && pvTight.body.evaluated === 1 && pvTight.body.changed === 1 &&
+      pvTight.body.transitions?.['ALLOW->DENY'] === 1 &&
+      pvTight.body.changes?.[0]?.proposed?.reasonCodes?.includes('ISSUE_CAP_EXCEEDED'),
+    pvTight.body);
+  const pvPreset = await toolCall('preview_policy_change', {
+    agentId: pvAgent, preset: 'permissive', overrides: { allowedDestinations: [pvWallet] },
+  });
+  check('preview_policy_change preset: zero changes',
+    pvPreset.ok && pvPreset.body.changed === 0 && pvPreset.body.unchanged === 1, pvPreset.body);
+  const pvBad = await toolCall('preview_policy_change', {
+    agentId: pvAgent, policy: pvDoc, preset: 'balanced',
+  });
+  check('preview_policy_change with both policy and preset errors',
+    !pvBad.ok && pvBad.body.httpStatus === 400, pvBad.body);
+  const pvAfter = (await toolCall('get_policy', { agentId: pvAgent })).body;
+  check('preview left the live policy untouched',
+    pvAfter.maxIssueQtyBaseUnits === pvDoc.maxIssueQtyBaseUnits, pvAfter.maxIssueQtyBaseUnits);
 
   child.kill();
   shuttingDown = true;
