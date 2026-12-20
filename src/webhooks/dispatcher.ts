@@ -39,6 +39,16 @@
  * The payload carries only public intent facts: no secrets, no policy
  * internals beyond the decision's reason codes.
  *
+ * Test ping + payload versioning (v0.66.0): every payload is stamped
+ * with `version: WEBHOOK_PAYLOAD_VERSION` and every delivery carries an
+ * `x-rvn-version` header with the same value, so a receiver can branch
+ * on the schema before parsing the body. `testPing()` sends a signed
+ * `webhook.test` payload to one or all configured endpoints — ignoring
+ * per-event subscriptions, since the point is verifying the endpoint,
+ * secret, and signature handling before a real decision happens. It is
+ * not a subscribable event type and its failures are never dead-lettered
+ * (the server audits them with `test: true` instead).
+ *
  * Dead-letter replay (v0.58.0): `deliverDetailed` also returns each
  * failed endpoint's payload, attempt count and last error so the server
  * can persist it as a dead letter, and `replay()` re-sends a stored
@@ -47,7 +57,7 @@
  * endpoint recovers — a missed event is recoverable without re-running
  * the intent that produced it.
  */
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { Decision, RvnIntent } from '../policy/types.js';
 
 export type WebhookEvent =
@@ -57,9 +67,12 @@ export type WebhookEvent =
   | 'intent.execution_failed'
   | 'intent.hold_aging';
 
+/** Schema version stamped on every webhook payload (body + header). */
+export const WEBHOOK_PAYLOAD_VERSION = 1 as const;
+
 export interface WebhookPayload {
   event: WebhookEvent;
-  version: 1;
+  version: typeof WEBHOOK_PAYLOAD_VERSION;
   atMs: number;
   intentId: string;
   agentId: string;
@@ -103,7 +116,7 @@ export function buildWebhookPayload(
 ): WebhookPayload {
   return {
     event,
-    version: 1,
+    version: WEBHOOK_PAYLOAD_VERSION,
     atMs,
     intentId: intent.id,
     agentId: intent.agentId,
@@ -120,6 +133,42 @@ export function buildWebhookPayload(
     ...(extra.error !== undefined ? { error: extra.error } : {}),
     ...(extra.holdAging !== undefined ? { holdAging: extra.holdAging } : {}),
   };
+}
+
+/**
+ * The operator test-ping payload (v0.66.0): deliberately carries no
+ * intent facts — there is no intent — just enough for a receiver to
+ * verify reachability, the secret, and its signature handling. The
+ * `testId` matches the audit entries and the ping response, so a
+ * receiver log line can be tied back to the operator action.
+ */
+export interface WebhookTestPayload {
+  event: 'webhook.test';
+  version: typeof WEBHOOK_PAYLOAD_VERSION;
+  atMs: number;
+  testId: string;
+  message: string;
+}
+
+export function buildWebhookTestPayload(
+  testId: string = randomUUID(),
+  atMs: number = Date.now(),
+): WebhookTestPayload {
+  return {
+    event: 'webhook.test',
+    version: WEBHOOK_PAYLOAD_VERSION,
+    atMs,
+    testId,
+    message: 'Test ping from rvn-agent-api — no intent was decided or executed.',
+  };
+}
+
+/** Per-endpoint outcome of a test ping. */
+export interface WebhookTestResult {
+  endpoint: string;
+  ok: boolean;
+  attempts: number;
+  error?: string;
 }
 
 /** HMAC-SHA256 over the raw body, in the `sha256=<hex>` form receivers check. */
@@ -362,12 +411,14 @@ export class WebhookDispatcher {
   private async attemptEndpoint(
     config: WebhookConfig,
     body: string,
-    event: WebhookEvent,
+    event: WebhookEvent | 'webhook.test',
     extraHeaders: Record<string, string> = {},
+    version: number = WEBHOOK_PAYLOAD_VERSION,
   ): Promise<{ ok: boolean; attempts: number; error?: string; thrown?: unknown }> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'x-rvn-event': event,
+      'x-rvn-version': String(version),
       ...extraHeaders,
       ...(config.secret ? { 'x-rvn-signature': signPayload(config.secret, body) } : {}),
     };
@@ -466,6 +517,38 @@ export class WebhookDispatcher {
   }
 
   /**
+   * Send a `webhook.test` ping (v0.66.0) to every configured endpoint,
+   * or only to the endpoint(s) whose URL matches `endpoint` when given
+   * (duplicate URLs with different secrets each get their own ping, so
+   * every secret is verified). Per-event subscriptions are ignored on
+   * purpose: an endpoint subscribed only to `intent.executed` still
+   * needs its reachability and signature handling verified. Each
+   * endpoint's own secret and retry options apply, exactly like a real
+   * event. Returns null when `endpoint` names no configured endpoint;
+   * an empty `results` when nothing is configured at all. Never throws
+   * and never dead-letters — the caller audits each outcome.
+   */
+  async testPing(
+    endpoint?: string,
+  ): Promise<{ payload: WebhookTestPayload; results: WebhookTestResult[] } | null> {
+    const targets = endpoint === undefined ? this.configs : this.configs.filter((c) => c.url === endpoint);
+    if (endpoint !== undefined && targets.length === 0) return null;
+    const payload = buildWebhookTestPayload();
+    const body = JSON.stringify(payload);
+    const results: WebhookTestResult[] = [];
+    for (const config of targets) {
+      const result = await this.attemptEndpoint(config, body, 'webhook.test');
+      results.push({
+        endpoint: config.url,
+        ok: result.ok,
+        attempts: result.attempts,
+        ...(result.ok ? {} : { error: result.error ?? 'endpoint did not accept the test ping after retries' }),
+      });
+    }
+    return { payload, results };
+  }
+
+  /**
    * Re-send a stored dead-letter payload to its endpoint (v0.58.0). The
    * payload is sent as recorded — same event, same atMs, same intent
    * facts — with an `x-rvn-replay: 1` header so a receiver can tell a
@@ -480,9 +563,15 @@ export class WebhookDispatcher {
     payload: WebhookPayload,
   ): Promise<{ ok: boolean; attempts: number; error?: string }> {
     const config = this.configs.find((c) => c.url === endpoint) ?? { url: endpoint };
-    const result = await this.attemptEndpoint(config, JSON.stringify(payload), payload.event, {
-      'x-rvn-replay': '1',
-    });
+    const result = await this.attemptEndpoint(
+      config,
+      JSON.stringify(payload),
+      payload.event,
+      { 'x-rvn-replay': '1' },
+      // A stored payload replays under its own schema version; one
+      // recorded before versioning existed reads as version 1.
+      typeof payload.version === 'number' ? payload.version : WEBHOOK_PAYLOAD_VERSION,
+    );
     return { ok: result.ok, attempts: result.attempts, ...(result.error ? { error: result.error } : {}) };
   }
 }

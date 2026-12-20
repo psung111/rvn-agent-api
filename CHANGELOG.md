@@ -1,4 +1,80 @@
 # Changelog
+## 2026-12-20 — v0.66.0 (Webhook test ping + payload versioning, item complete)
+
+- Webhook test ping: a receiver no longer has to wait for a real
+  decision to verify its endpoint, secret, or signature handling.
+  New `POST /v1/admin/webhooks/test` (operator key only via the
+  existing admin gate — an agent key must not make the API POST to
+  operator-configured URLs) sends a signed `webhook.test` payload to
+  one configured endpoint (body `{ endpoint }`) or all of them (empty
+  body), ignoring per-event subscriptions (an executed-only endpoint
+  still gets verified) and using each endpoint's own secret and retry
+  options; duplicate URLs with different secrets each get a ping, so
+  every secret is verified. The payload carries no intent facts —
+  `event`, `version`, `atMs`, a `testId` matching the audit entries
+  and the response, and a message saying no intent was decided or
+  executed. Outcomes audit as `WEBHOOK_DELIVERY` /
+  `WEBHOOK_DELIVERY_FAILED` with `test: true` and the testId, and
+  `computeMetrics` excludes them so pings never skew the delivery
+  counts; failures are never dead-lettered, since there is no missed
+  event to recover. Always 200 with per-endpoint results when a ping
+  was attempted; 409 when no endpoint is configured, 404 when
+  `endpoint` names none of them, 400 on a malformed body (unknown
+  fields included — a typo'd `url` never silently pings everything).
+- Payload versioning is explicit now: `WEBHOOK_PAYLOAD_VERSION` (1)
+  in `src/webhooks/dispatcher.ts` stamps every payload body (intent
+  events already carried `version: 1`; the constant is the single
+  source) and every delivery — real, replay, and test ping — carries
+  an `x-rvn-version` header with the same value, so a receiver can
+  branch on the schema before parsing the body; replays carry their
+  stored payload's version. `webhook.test` is deliberately not a
+  subscribable event type. `/v1/health` reports
+  `webhooks.payloadVersion`. New `buildWebhookTestPayload()` and
+  `WebhookDispatcher.testPing()` (null for an unknown endpoint, empty
+  results when nothing is configured, never throws).
+- No new MCP/LangChain tool: like backup export/restore and the
+  api-key admin surface, the ping is operator-only and never
+  agent-facing. The OpenAPI spec gained the route plus a
+  `WebhookTestPayload` schema (the drift test covers them), and the
+  `WebhookPayload` schema now documents the version header.
+  `initialize` now reports server version 0.66.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`); README route table
+  gained the row and the Webhooks section documents versioning + the
+  ping. The mcp-smoke and mcp-auth version assertions moved to
+  0.66.0.
+- New checks: `pnpm test:webhook-ping`
+  (`demo/webhook-ping-test.ts`, 34 checks — version stamps and test
+  payload shape, dispatcher units with injected senders: ping all
+  despite an executed-only subscription, one payload/one testId,
+  event+version headers, per-endpoint signing, single-endpoint ping,
+  unknown endpoint null, retry-then-failure and network-error
+  reporting, nothing-configured empties, metrics exclusion; a
+  booted-API integration with two stub endpoints — health
+  payloadVersion, ping all/one with signature verification at the
+  receiver, 404/400 bodies, a down receiver reported with no dead
+  letter and metrics unmoved, audit `test: true` entries (3
+  delivered + 2 failed), chain valid; a no-webhook API 409s; an
+  auth-on leg — keyless 401, per-agent key 403, operator 200).
+  `pnpm build` clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL
+  → approve, audit chain valid), `pnpm mcp-smoke` all green (170
+  checks, fresh API), all 49 `demo/*-test.ts` suites swept
+  individually, exit 0 each, plus `pnpm test:langchain` ALL GREEN
+  (116 PASS).
+- Environment note: no `pnpm` binary on this VM — verification ran
+  the direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:webhook-ping`
+  script. No local Postgres on this VM, so the Postgres live legs
+  were skipped, as in recent sessions; the slice needs no migration.
+  One harness note: the first sweep run failed only the new ping
+  suite's audit count — its cleanup SIGKILLed the tsx wrapper and
+  orphaned the API servers, so the sweep re-run talked to stale
+  state; cleanup is SIGTERM now (tsx forwards it) and the suite
+  passes back-to-back with no leftover servers.
+- The webhook test ping + payload versioning item is complete; the
+  backlog still holds four items, so none were appended. The next
+  top item is per-agent webhook filtering.
 ## 2026-12-19 — v0.65.0 (Policy change impact preview, item complete)
 
 - Policy change impact preview: PUT no longer replaces a policy blind.

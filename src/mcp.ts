@@ -536,7 +536,7 @@ const TOOLS: ToolDef[] = [
   {
     name: 'preview_policy_change',
     description:
-      'Preview a policy change before committing it (POST /v1/policies/:agentId/preview, v0.65.0): ' +
+      'Preview a policy change before committing it (POST /v1/policies/:agentId/preview, v0.66.0): ' +
       're-evaluates the agent\'s recent intents under a proposed policy — exactly one of `policy` ' +
       '(the full document set_policy would store) or `preset` with optional `overrides` — and ' +
       'reports how many stored decisions would have changed (transitions keyed STORED->PROPOSED, ' +
@@ -1338,7 +1338,7 @@ function handle(req: JsonRpcRequest): void {
       return ok({
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'rvn-agent-api', version: '0.65.0' },
+        serverInfo: { name: 'rvn-agent-api', version: '0.66.0' },
       });
     }
     case 'notifications/initialized':

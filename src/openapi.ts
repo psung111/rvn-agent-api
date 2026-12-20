@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.65.0',
+    version: '0.66.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -2133,6 +2133,72 @@ export const openApiDocument = {
         },
       },
     },
+    '/v1/admin/webhooks/test': {
+      post: {
+        tags: ['Admin'],
+        summary: 'Send a webhook test ping',
+        description:
+          'Operator key only (v0.66.0). POSTs a signed `webhook.test` payload to one configured ' +
+          'endpoint (body `{ endpoint }`) or to all of them (empty body), so a receiver can verify ' +
+          'reachability, its secret, and its signature handling before a real decision happens. ' +
+          'Per-event subscriptions are ignored; each endpoint\'s own secret and retry options apply, ' +
+          'and every payload carries `version` plus an `x-rvn-version` header. Outcomes are audited ' +
+          'with `test: true` (excluded from metrics) and failures are never dead-lettered. Always ' +
+          '200 with per-endpoint results when a ping was attempted; 409 when no endpoint is ' +
+          'configured, 404 when `endpoint` names none of them.',
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  endpoint: { type: 'string', description: 'A configured webhook URL to ping alone; omitted pings every configured endpoint.' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Per-endpoint ping results; a refused endpoint is reported, not an API error.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['event', 'version', 'testId', 'atMs', 'delivered', 'failed', 'results'],
+                  properties: {
+                    event: { type: 'string', const: 'webhook.test' },
+                    version: { type: 'integer', const: 1 },
+                    testId: { type: 'string', description: 'Matches the payload and the audit entries.' },
+                    atMs: { type: 'integer' },
+                    delivered: { type: 'integer' },
+                    failed: { type: 'integer' },
+                    results: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['endpoint', 'ok', 'attempts'],
+                        properties: {
+                          endpoint: { type: 'string' },
+                          ok: { type: 'boolean' },
+                          attempts: { type: 'integer' },
+                          error: { type: 'string', description: 'Present when the ping failed.' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/BadRequest' },
+          '401': { $ref: '#/components/responses/Unauthorized' },
+          '403': { $ref: '#/components/responses/Forbidden' },
+          '404': { description: 'Unknown webhook endpoint — not one of the configured URLs.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '409': { description: 'No webhook endpoints are configured.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -2340,7 +2406,7 @@ export const openApiDocument = {
       PolicyPreview: {
         type: 'object',
         description:
-          'Policy change impact preview (v0.65.0): the proposed policy replayed over the ' +
+          'Policy change impact preview (v0.66.0): the proposed policy replayed over the ' +
           'agent\'s recent intents, compared against their stored decisions.',
         required: ['agentId', 'evaluated', 'compared', 'withoutStoredDecision', 'changed', 'unchanged', 'transitions', 'byStoredKind', 'byProposedKind', 'changes', 'limit', 'proposedPolicy'],
         properties: {
@@ -2445,7 +2511,7 @@ export const openApiDocument = {
       },
       WebhookPayload: {
         type: 'object',
-        description: 'The event body POSTed to webhook endpoints (and stored on a dead letter). Public intent facts only — no secrets.',
+        description: 'The event body POSTed to webhook endpoints (and stored on a dead letter). Public intent facts only — no secrets. `version` is the payload schema version, also sent as the `x-rvn-version` header.',
         required: ['event', 'version', 'atMs', 'intentId', 'agentId', 'intent'],
         properties: {
           event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging'] },
@@ -2473,6 +2539,21 @@ export const openApiDocument = {
           txid: { type: 'string', description: 'Present on intent.executed.' },
           error: { type: 'string', description: 'Present on intent.execution_failed.' },
           holdAging: { type: 'object', description: 'Present on intent.hold_aging: ageMs plus quorum progress.' },
+        },
+      },
+      WebhookTestPayload: {
+        type: 'object',
+        description:
+          'The operator test-ping body POSTed by POST /v1/admin/webhooks/test (v0.66.0). No intent ' +
+          'facts — there is no intent — just reachability/signature verification. Signed like a real ' +
+          'event when the endpoint has a secret; never dead-lettered.',
+        required: ['event', 'version', 'atMs', 'testId', 'message'],
+        properties: {
+          event: { type: 'string', const: 'webhook.test' },
+          version: { type: 'integer', const: 1 },
+          atMs: { type: 'integer' },
+          testId: { type: 'string' },
+          message: { type: 'string' },
         },
       },
       WebhookDeadLetter: {

@@ -139,6 +139,9 @@ export function computeMetrics(
       continue;
     }
     if (entry.kind === 'WEBHOOK_DELIVERY' || entry.kind === 'WEBHOOK_DELIVERY_FAILED') {
+      // Operator test pings (v0.66.0) are audited like deliveries but
+      // must not skew the delivery stats — they carry no real event.
+      if (entry.detail.test === true) continue;
       const endpoint =
         typeof entry.detail.endpoint === 'string' ? entry.detail.endpoint : UNKNOWN_ENDPOINT;
       const bucket = (webhooksByEndpoint[endpoint] ??= { delivered: 0, failed: 0 });

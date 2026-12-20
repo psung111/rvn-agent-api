@@ -2158,12 +2158,41 @@ and logs the result in CHANGELOG.md.
   `demo/*-test.ts` suites swept individually, exit 0 each. The
   backlog still holds five items, so none were appended. The next top
   item is webhook test ping + payload versioning.
-- [ ] **Webhook test ping + payload versioning** — a receiver cannot
-  verify its endpoint, secret, or signature handling until a real
-  decision happens: add an operator-triggered `webhook.test` ping to
-  one or all configured endpoints (signed like a real event, audited,
-  never dead-lettered) and stamp every payload with a schema version
-  so receivers can evolve safely.
+- [x] 2026-12-20 — v0.66.0 Webhook test ping + payload versioning
+  (item complete): `POST /v1/admin/webhooks/test` (operator key only
+  via the admin gate, so an agent key cannot make the API POST to
+  operator-configured URLs) sends a signed `webhook.test` payload to
+  one configured endpoint (body `{ endpoint }`) or all of them (empty
+  body), ignoring per-event subscriptions — an executed-only endpoint
+  still gets verified — with each endpoint's own secret and retry
+  options. The payload carries no intent facts, just `version`,
+  `atMs`, and a `testId` matching the audit entries and the response;
+  outcomes audit as `WEBHOOK_DELIVERY` / `WEBHOOK_DELIVERY_FAILED`
+  with `test: true` (excluded from `/v1/metrics` delivery counts) and
+  failures are never dead-lettered. Always 200 with per-endpoint
+  results when a ping was attempted; 409 when no endpoint is
+  configured, 404 when `endpoint` names none of them, 400 on a
+  malformed body. Payload versioning is now explicit:
+  `WEBHOOK_PAYLOAD_VERSION` (1) stamps every payload body and rides
+  every delivery as an `x-rvn-version` header (replays carry their
+  stored payload's version), `/v1/health` reports
+  `webhooks.payloadVersion`, and the OpenAPI spec gained the route
+  plus a `WebhookTestPayload` schema. No new MCP/LangChain tool:
+  like backup and the api-key admin surface, the ping is
+  operator-only and never agent-facing. Verified with new
+  `pnpm test:webhook-ping` (`demo/webhook-ping-test.ts`, 34 checks:
+  version stamps, dispatcher ping units incl. subscription bypass /
+  per-endpoint signing / retry-then-failure / unknown-and-none
+  endpoints, metrics exclusion, a booted-API integration against a
+  stub receiver — ping all/one, signature verification, down
+  receiver reported with no dead letter and metrics unmoved, audit
+  `test: true` entries, chain valid — plus no-webhook 409 and
+  auth-on keyless 401 / per-agent 403 / operator 200); `pnpm build`
+  clean, `pnpm demo` green, all 49 `demo/*-test.ts` suites swept
+  individually, exit 0 each, `pnpm mcp-smoke` and
+  `pnpm test:langchain` still green. The backlog still holds four
+  items, so none were appended. The next top item is per-agent
+  webhook filtering.
 - [ ] **Per-agent webhook filtering** — endpoints subscribe by event
   type only, so a receiver for one agent sees every agent's activity:
   add an optional agent filter to `RVN_WEBHOOKS_JSON` entries (exact

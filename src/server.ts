@@ -78,7 +78,7 @@ import {
   type HoldAgingInfo,
 } from './approvals/hold-aging.js';
 import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
-import { webhookDispatcherFromEnv, type WebhookEvent } from './webhooks/dispatcher.js';
+import { webhookDispatcherFromEnv, WEBHOOK_PAYLOAD_VERSION, type WebhookEvent } from './webhooks/dispatcher.js';
 import { newDeadLetter, type WebhookDeadLetter } from './webhooks/dead-letter.js';
 import {
   checkDeadLetterAutoReplay,
@@ -1199,6 +1199,8 @@ async function main() {
       webhooks: {
         configured: webhookDispatcher.enabled,
         endpoints: webhookDispatcher.endpointCount,
+        // Schema version stamped on every payload + x-rvn-version header (v0.66.0).
+        payloadVersion: WEBHOOK_PAYLOAD_VERSION,
         retry: webhookDispatcher.retryOptions,
         // Deliveries that exhausted retries and await replay (v0.58.0).
         deadLetters: pendingDeadLetters,
@@ -3012,6 +3014,71 @@ async function main() {
     } finally {
       restoreInProgress = false;
     }
+  });
+
+  /**
+   * Webhook test ping (v0.66.0): POST a signed `webhook.test` payload to
+   * one configured endpoint (body `{ endpoint }`) or to all of them
+   * (empty body), so a receiver can verify reachability, its secret, and
+   * its signature handling before a real decision happens. Operator key
+   * only via the /v1/admin/* gate — an agent key must not be able to make
+   * the API POST to operator-configured URLs. Per-event subscriptions
+   * are ignored (an executed-only endpoint still needs verifying); each
+   * endpoint's own secret and retry options apply. Every outcome is
+   * audited as WEBHOOK_DELIVERY / WEBHOOK_DELIVERY_FAILED with
+   * `test: true` and the payload's testId (metrics exclude test pings),
+   * and a failure is never dead-lettered — there is no missed event to
+   * recover. Always 200 with per-endpoint results when a ping was
+   * attempted; 409 when no endpoint is configured, 404 when `endpoint`
+   * names none of them, 400 on a malformed body.
+   */
+  app.post('/v1/admin/webhooks/test', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b !== 'object' || Array.isArray(b)) {
+      return reply.code(400).send({ error: 'body must be an object: { endpoint? }' });
+    }
+    const unknown = Object.keys(b).filter((k) => k !== 'endpoint');
+    if (unknown.length > 0) {
+      return reply.code(400).send({ error: `unknown field(s): ${unknown.join(', ')} — only 'endpoint' is accepted` });
+    }
+    let endpoint: string | undefined;
+    if (b.endpoint !== undefined) {
+      if (typeof b.endpoint !== 'string' || !b.endpoint.trim()) {
+        return reply.code(400).send({ error: 'endpoint must be a non-empty string (a configured webhook URL)' });
+      }
+      endpoint = b.endpoint.trim();
+    }
+    if (!webhookDispatcher.enabled) {
+      return reply.code(409).send({ error: 'no webhook endpoints are configured — set RVN_WEBHOOK_URL or RVN_WEBHOOKS_JSON' });
+    }
+    const ping = await webhookDispatcher.testPing(endpoint);
+    if (!ping) {
+      return reply.code(404).send({ error: 'unknown webhook endpoint — not one of the configured URLs' });
+    }
+    for (const result of ping.results) {
+      await store.audit.append(
+        result.ok ? 'WEBHOOK_DELIVERY' : 'WEBHOOK_DELIVERY_FAILED',
+        ping.payload.testId,
+        'operator',
+        {
+          event: 'webhook.test',
+          endpoint: result.endpoint,
+          test: true,
+          testId: ping.payload.testId,
+          attempts: result.attempts,
+          ...(result.ok ? {} : { error: result.error }),
+        },
+      );
+    }
+    return {
+      event: ping.payload.event,
+      version: ping.payload.version,
+      testId: ping.payload.testId,
+      atMs: ping.payload.atMs,
+      delivered: ping.results.filter((r) => r.ok).length,
+      failed: ping.results.filter((r) => !r.ok).length,
+      results: ping.results,
+    };
   });
 
   /**

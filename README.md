@@ -98,6 +98,7 @@ verifies clean.
 | POST | `/v1/admin/api-keys/:id/revoke` | revoke a key immediately (operator key only) |
 | GET | `/v1/admin/backup/export` | sealed store backup document: every durable seam + audit chain proof + SHA-256 checksum (operator key only; contains key hashes — store like a secret) |
 | POST | `/v1/admin/backup/restore` | restore a backup document into an empty store: verified first, refuses a non-empty target with 409 + blockers (operator key only) |
+| POST | `/v1/admin/webhooks/test` | send a signed `webhook.test` ping to one configured endpoint (body: `endpoint`) or all of them (empty body); audited with `test: true`, never dead-lettered (operator key only; 409 when none configured, 404 unknown endpoint) |
 
 Policy defaults (`src/policy/presets.ts`): per-issue cap 100k units, approval above
 10k, 24h issue budget 500k, transfers to unknown destinations require approval,
@@ -724,6 +725,24 @@ Delivery failures are audited as `WEBHOOK_DELIVERY_FAILED` and never
 fail the request that produced the event; unset the URL and webhooks
 stay disabled. `/v1/health` reports `webhooks.configured`. Verify with
 `pnpm test:webhooks`, which drives the real API against a stub receiver.
+
+Payload versioning + test ping (v0.66.0): every payload is stamped
+`version: 1` and every delivery carries an `x-rvn-version: 1` header,
+so a receiver can branch on the schema before parsing the body
+(`/v1/health` reports `webhooks.payloadVersion`). To verify an endpoint
+before a real decision happens, `POST /v1/admin/webhooks/test`
+(operator key only) sends a signed `webhook.test` payload — no intent
+facts, just `version`, `atMs`, and a `testId` that matches the audit
+entries and the response — to one configured endpoint (body:
+`{ endpoint }`) or all of them (empty body), ignoring per-event
+subscriptions and using each endpoint's own secret and retry options.
+Outcomes are audited as `WEBHOOK_DELIVERY` /
+`WEBHOOK_DELIVERY_FAILED` with `test: true` (excluded from
+`/v1/metrics` delivery counts) and failures are never dead-lettered —
+there is no missed event to recover. Always 200 with per-endpoint
+results when a ping was attempted; 409 when no endpoint is configured,
+404 when `endpoint` names none of them. Verify with
+`pnpm test:webhook-ping`.
 
 Dead-letter replay (v0.58.0): a delivery that exhausts its retries is
 persisted as a dead letter — endpoint, exact payload, attempt count,
