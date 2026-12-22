@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.66.0',
+    version: '0.67.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1612,7 +1612,10 @@ export const openApiDocument = {
           'Re-sends every pending dead letter, oldest first, so a recovered endpoint catches up ' +
           'in event order (v0.58.0). At most `limit` letters per call (default 50, max 200); ' +
           '`moreMayRemain` says to call again. Successes resolve; failures stay pending with ' +
-          'updated attempts/lastError. Always 200 with per-letter results — a still-down ' +
+          'updated attempts/lastError. A letter whose agent the endpoint\'s per-agent filter ' +
+          '(v0.67.0) now excludes is refused without sending and reported with `filtered: true` ' +
+          '(counted in `failed` and in the top-level `filtered`). Always 200 with per-letter ' +
+          'results — a still-down ' +
           'endpoint is reported, not an API error. Under auth a per-agent key replays only its ' +
           'own agent\'s letters.',
         requestBody: {
@@ -1639,6 +1642,7 @@ export const openApiDocument = {
                     attempted: { type: 'integer' },
                     delivered: { type: 'integer' },
                     failed: { type: 'integer' },
+                    filtered: { type: 'integer', description: 'Letters refused by the endpoint per-agent filter (v0.67.0); included in failed.' },
                     moreMayRemain: { type: 'boolean' },
                     pending: { type: 'integer' },
                     results: {
@@ -1653,6 +1657,7 @@ export const openApiDocument = {
                           ok: { type: 'boolean' },
                           attempts: { type: 'integer', description: 'Send attempts this replay made.' },
                           error: { type: 'string', description: 'Present when the replay failed.' },
+                          filtered: { type: 'boolean', description: 'Present (true) when the endpoint per-agent filter refused the replay (v0.67.0); nothing was sent.' },
                         },
                       },
                     },
@@ -1674,8 +1679,11 @@ export const openApiDocument = {
           'Re-sends one dead letter\'s stored payload to its endpoint (v0.58.0), signed with the ' +
           'endpoint\'s current secret when it is still configured and carrying an ' +
           '`x-rvn-replay: 1` header. Unknown id -> 404; already resolved -> 409 (replaying would ' +
-          'duplicate the event); another agent\'s letter under a per-agent key -> 403. An endpoint ' +
-          'that still refuses answers 502 with the updated letter, still pending.',
+          'duplicate the event); another agent\'s letter under a per-agent key -> 403. When every ' +
+          'configured entry for the endpoint URL excludes the letter\'s agent under its per-agent ' +
+          'filter (v0.67.0) the replay is refused with 409 and `filtered: true` — nothing is sent ' +
+          'and the letter is untouched. An endpoint that still refuses answers 502 with the ' +
+          'updated letter, still pending.',
         parameters: [
           { name: 'id', in: 'path', required: true, description: 'Dead-letter id from GET /v1/webhooks/dead-letters.', schema: { type: 'string' } },
         ],
@@ -1699,7 +1707,7 @@ export const openApiDocument = {
           '401': { $ref: '#/components/responses/Unauthorized' },
           '403': { $ref: '#/components/responses/Forbidden' },
           '404': { description: 'Unknown dead letter.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
-          '409': { description: 'Already resolved — the event landed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          '409': { description: 'Already resolved — the event landed; or refused by the endpoint per-agent filter (v0.67.0, filtered: true).', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           '502': { description: 'Endpoint still did not accept the event; the letter stays pending.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
         },
       },

@@ -726,6 +726,26 @@ fail the request that produced the event; unset the URL and webhooks
 stay disabled. `/v1/health` reports `webhooks.configured`. Verify with
 `pnpm test:webhooks`, which drives the real API against a stub receiver.
 
+Multiple endpoints + per-agent filtering: `RVN_WEBHOOKS_JSON` is a JSON
+array of `{ url, secret?, events?, agents?, maxAttempts?, retryDelayMs?,
+backoffFactor?, maxDelayMs? }` entries, delivered to alongside the legacy
+`RVN_WEBHOOK_URL` endpoint. `events` subscribes to a subset of the five
+event types (omitted = all). `agents` (v0.67.0) filters by agent: a list
+of exact agentIds, or `["*"]` for all agents (omitted = all agents), so a
+receiver for one agent never sees another agent's activity. Malformed
+entries — including an `events` or `agents` list that filters down to
+nothing — are skipped, never a startup crash. The filter is honored at
+dispatch and at dead-letter replay: a replay routes to the entry for its
+URL whose filter admits the letter's agent (duplicate URLs with different
+filters/secrets each serve their own agents), and when every entry for
+the URL excludes that agent the replay is refused without sending
+(single replay 409s with `filtered: true`; batch replay reports it per
+letter; auto-replay skips it silently). Removing the endpoint from the
+config entirely keeps the unsigned explicit-recovery replay. Test pings
+ignore both filters. `/v1/health` reports
+`webhooks.agentFilteredEndpoints`. Verify with
+`pnpm test:webhook-agent-filter`.
+
 Payload versioning + test ping (v0.66.0): every payload is stamped
 `version: 1` and every delivery carries an `x-rvn-version: 1` header,
 so a receiver can branch on the schema before parsing the body
@@ -735,7 +755,8 @@ before a real decision happens, `POST /v1/admin/webhooks/test`
 facts, just `version`, `atMs`, and a `testId` that matches the audit
 entries and the response — to one configured endpoint (body:
 `{ endpoint }`) or all of them (empty body), ignoring per-event
-subscriptions and using each endpoint's own secret and retry options.
+subscriptions and per-agent filters and using each endpoint's own secret
+and retry options.
 Outcomes are audited as `WEBHOOK_DELIVERY` /
 `WEBHOOK_DELIVERY_FAILED` with `test: true` (excluded from
 `/v1/metrics` delivery counts) and failures are never dead-lettered —

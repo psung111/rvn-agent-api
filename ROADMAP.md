@@ -2193,11 +2193,46 @@ and logs the result in CHANGELOG.md.
   `pnpm test:langchain` still green. The backlog still holds four
   items, so none were appended. The next top item is per-agent
   webhook filtering.
-- [ ] **Per-agent webhook filtering** — endpoints subscribe by event
-  type only, so a receiver for one agent sees every agent's activity:
-  add an optional agent filter to `RVN_WEBHOOKS_JSON` entries (exact
-  agentIds or `*`), applied at dispatch and honored by dead-letter
-  replay/auto-replay routing.
+- [x] 2026-12-22 — v0.67.0 Per-agent webhook filtering (item
+  complete): `RVN_WEBHOOKS_JSON` entries take an optional `agents`
+  filter — exact agentIds, or `*` for all agents; omitted means all
+  agents, and the legacy `RVN_WEBHOOK_URL` endpoint stays unfiltered —
+  so a receiver for one agent never sees another agent's activity.
+  Parsing trims/dedups and skips an entry whose filter names nobody
+  (empty/blank/non-array) rather than silently widening it, the same
+  stance as `events`. The filter composes with per-event
+  subscriptions at dispatch (`deliver`/`deliverDetailed` route on
+  `intent.agentId`) and is honored by dead-letter replay: a replay
+  routes to the configured entry for its URL whose filter admits the
+  payload's agent (duplicate URLs with different filters/secrets each
+  serve their own agents, signed with the matching secret), and when
+  every entry for the URL excludes that agent the replay is refused
+  as `filtered` without sending — single replay 409s with
+  `filtered: true` (letter untouched, refusal audited), batch replay
+  reports it per letter plus a top-level `filtered` count, and
+  auto-replay skips it silently without consuming the batch limit or
+  marking the endpoint down. Removing the endpoint from the config
+  entirely keeps the unsigned explicit-recovery replay; test pings
+  ignore the filter like event subscriptions. `/v1/health` reports
+  `webhooks.agentFilteredEndpoints`; the OpenAPI dead-letter replay
+  descriptions/schemas document the refusal. No new route or tool.
+  README gained the previously undocumented multi-endpoint
+  `RVN_WEBHOOKS_JSON` paragraph and `.env.example` a Webhooks section.
+  Verified with new `pnpm test:webhook-agent-filter`
+  (`demo/webhook-agent-filter-test.ts`, 24 checks: parse/match units,
+  dispatch routing incl. event+agent composition, duplicate-URL
+  replay signing per agent, filtered refusal sending nothing,
+  unconfigured-endpoint replay intact, ping bypass, sweep skip
+  accounting; a booted-API integration — alice/bob events reach only
+  their endpoints plus `*`/legacy, health counts — and a
+  duplicate-URL API proving replay signs with the matching entry's
+  secret; the filtered 409 needs a config change across a restart
+  with a persistent store, so it is covered at dispatcher/sweep unit
+  level); `pnpm build` clean, `pnpm demo` green, `pnpm mcp-smoke`
+  green, all 50 `demo/*-test.ts` suites swept individually, exit 0
+  each, `pnpm test:langchain` ALL GREEN. The backlog still holds
+  three items, so none were appended. The next top item is the
+  archive verification CLI.
 - [ ] **Archive verification CLI** — retention archives carry a
   chain proof, but verifying one means hand-rolled code: add an
   operator CLI command that verifies an archive file offline (header,

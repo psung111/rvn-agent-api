@@ -532,8 +532,29 @@ async function main() {
   const replayDeadLetter = async (
     letter: WebhookDeadLetter,
     options: { auto?: boolean } = {},
-  ): Promise<{ ok: boolean; attempts: number; error?: string; letter: WebhookDeadLetter }> => {
+  ): Promise<{ ok: boolean; attempts: number; error?: string; filtered?: boolean; letter: WebhookDeadLetter }> => {
     const outcome = await webhookDispatcher.replay(letter.endpoint, letter.payload);
+    if (outcome.filtered) {
+      // Per-agent filter (v0.67.0): the endpoint's configured entries
+      // all exclude this letter's agent, so nothing was sent. The
+      // letter is untouched (no attempt recorded — widening the filter
+      // or removing the endpoint makes it replayable again). A manual
+      // replay audits the refusal so the operator action is in-chain;
+      // the auto-replay sweep skips silently, like its cooldown and
+      // max-age skips, instead of auditing every sweep.
+      if (!options.auto) {
+        await store.audit.append('WEBHOOK_DELIVERY_FAILED', letter.payload.intentId, letter.payload.agentId, {
+          event: letter.event,
+          endpoint: letter.endpoint,
+          replay: true,
+          filtered: true,
+          deadLetterId: letter.id,
+          attempts: 0,
+          error: outcome.error ?? 'endpoint agent filter excludes this agent — nothing sent',
+        });
+      }
+      return { ...outcome, letter };
+    }
     const updated = (await store.deadLetters.markReplay(letter.id, {
       atMs: Date.now(),
       attempts: outcome.attempts,
@@ -1199,6 +1220,8 @@ async function main() {
       webhooks: {
         configured: webhookDispatcher.enabled,
         endpoints: webhookDispatcher.endpointCount,
+        // Endpoints carrying a per-agent filter (v0.67.0).
+        agentFilteredEndpoints: webhookDispatcher.agentFilteredEndpointCount,
         // Schema version stamped on every payload + x-rvn-version header (v0.66.0).
         payloadVersion: WEBHOOK_PAYLOAD_VERSION,
         retry: webhookDispatcher.retryOptions,
@@ -2659,7 +2682,7 @@ async function main() {
       ? pending
       : pending.filter((l) => l.payload.agentId === identity.agentId);
     const batch = mine.slice(0, limit);
-    const results: Array<{ id: string; event: string; endpoint: string; ok: boolean; attempts: number; error?: string }> = [];
+    const results: Array<{ id: string; event: string; endpoint: string; ok: boolean; attempts: number; error?: string; filtered?: boolean }> = [];
     for (const letter of batch) {
       const outcome = await replayDeadLetter(letter);
       results.push({
@@ -2669,12 +2692,17 @@ async function main() {
         ok: outcome.ok,
         attempts: outcome.attempts,
         ...(outcome.ok ? {} : { error: outcome.error }),
+        ...(outcome.filtered ? { filtered: true } : {}),
       });
     }
     return {
       attempted: results.length,
       delivered: results.filter((r) => r.ok).length,
       failed: results.filter((r) => !r.ok).length,
+      // Letters refused by the endpoint's per-agent filter (v0.67.0):
+      // counted in `failed` (not delivered) and named here so a script
+      // can tell a config refusal from a still-down endpoint.
+      filtered: results.filter((r) => r.filtered).length,
       moreMayRemain: mine.length > batch.length,
       pending: await store.deadLetters.countPending(),
       results,
@@ -2706,6 +2734,15 @@ async function main() {
       return reply.code(409).send({ error: 'dead letter already resolved — the event landed', deadLetter: letter });
     }
     const outcome = await replayDeadLetter(letter);
+    if (outcome.filtered) {
+      return reply.code(409).send({
+        error: `replay refused by the endpoint's per-agent filter: ${outcome.error ?? 'agent excluded'} — widen the filter or remove the endpoint to replay`,
+        delivered: false,
+        filtered: true,
+        attempts: 0,
+        deadLetter: outcome.letter,
+      });
+    }
     if (!outcome.ok) {
       return reply.code(502).send({
         error: `endpoint still did not accept the event: ${outcome.error ?? 'delivery failed after retries'}`,

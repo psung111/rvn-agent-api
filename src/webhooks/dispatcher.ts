@@ -15,13 +15,17 @@
  *                        supported alongside RVN_WEBHOOKS_JSON.
  *   RVN_WEBHOOK_SECRET — optional shared secret for the legacy endpoint.
  *   RVN_WEBHOOKS_JSON  — JSON array of endpoints, each
- *                        { url, secret?, events? } where `events` is a
- *                        subset of the five event types; an omitted
- *                        `events` means "all events". Malformed JSON,
- *                        malformed entries, non-http(s) URLs, and entries
- *                        whose events filter down to nothing are skipped
- *                        (degraded gracefully, never a startup crash) —
- *                        the same stance as the Telegram config parser.
+ *                        { url, secret?, events?, agents? } where `events`
+ *                        is a subset of the five event types (omitted =
+ *                        all events) and `agents` is a per-agent filter
+ *                        (v0.67.0: exact agentIds, or `*` for all agents;
+ *                        omitted = all agents), so a receiver for one
+ *                        agent never sees another agent's activity.
+ *                        Malformed JSON, malformed entries, non-http(s)
+ *                        URLs, and entries whose events or agents filter
+ *                        down to nothing are skipped (degraded
+ *                        gracefully, never a startup crash) — the same
+ *                        stance as the Telegram config parser.
  *
  * Slice 3: configurable retry/backoff. Global defaults come from the
  * environment (RVN_WEBHOOK_MAX_ATTEMPTS, RVN_WEBHOOK_RETRY_DELAY_MS,
@@ -48,6 +52,18 @@
  * secret, and signature handling before a real decision happens. It is
  * not a subscribable event type and its failures are never dead-lettered
  * (the server audits them with `test: true` instead).
+ *
+ * Per-agent filtering (v0.67.0) is honored at dispatch and at replay:
+ * a replay routes to the configured entry for its URL whose agent
+ * filter matches the payload's agent (duplicate URLs with different
+ * filters/secrets each serve their own agents), and when every entry
+ * for the URL excludes that agent the replay is refused as `filtered`
+ * without sending — the endpoint declared it does not want that
+ * agent's events, so resending would leak them. An endpoint removed
+ * from the config entirely still replays unsigned, as before: removing
+ * it is the operator's explicit override. Test pings ignore the agent
+ * filter (the payload carries no agent), exactly like event
+ * subscriptions.
  *
  * Dead-letter replay (v0.58.0): `deliverDetailed` also returns each
  * failed endpoint's payload, attempt count and last error so the server
@@ -261,6 +277,12 @@ export interface WebhookConfig {
   secret?: string;
   /** Subscribed event types; undefined (or absent) means all events. */
   events?: WebhookEvent[];
+  /**
+   * Per-agent filter (v0.67.0): exact agentIds this endpoint receives
+   * events for, or `*` for all agents. Undefined (or absent) means all
+   * agents — the legacy RVN_WEBHOOK_URL endpoint is always unfiltered.
+   */
+  agents?: string[];
   /** Per-endpoint retry overrides; absent means the global defaults. */
   retry?: Partial<WebhookRetryOptions>;
 }
@@ -287,10 +309,19 @@ function isHttpUrl(url: unknown): url is string {
   }
 }
 
+/**
+ * Whether an endpoint's agent filter admits this agent (v0.67.0): no
+ * filter, or a `*` entry, admits everyone; otherwise the agentId must
+ * be listed exactly.
+ */
+export function endpointMatchesAgent(config: WebhookConfig, agentId: string): boolean {
+  return !config.agents || config.agents.includes('*') || config.agents.includes(agentId);
+}
+
 /** Parse one endpoint entry; returns null for anything unusable. */
 function parseEndpointEntry(entry: unknown): WebhookConfig | null {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-  const { url, secret, events } = entry as Record<string, unknown>;
+  const { url, secret, events, agents } = entry as Record<string, unknown>;
   if (!isHttpUrl(url)) return null;
   const config: WebhookConfig = { url };
   if (typeof secret === 'string' && secret) config.secret = secret;
@@ -301,6 +332,22 @@ function parseEndpointEntry(entry: unknown): WebhookConfig | null {
     const filtered = events.filter(isWebhookEvent);
     if (filtered.length === 0) return null;
     config.events = filtered;
+  }
+  if (agents !== undefined) {
+    if (!Array.isArray(agents)) return null;
+    // Trim, drop empty / non-string entries, dedup — the roster stance.
+    // A filter that names nobody is a config error, not "all agents":
+    // skip the entry rather than silently widening who it receives.
+    const filtered = [
+      ...new Set(
+        agents
+          .filter((a): a is string => typeof a === 'string')
+          .map((a) => a.trim())
+          .filter((a) => a.length > 0),
+      ),
+    ];
+    if (filtered.length === 0) return null;
+    config.agents = filtered;
   }
   return config;
 }
@@ -395,9 +442,22 @@ export class WebhookDispatcher {
     return this.configs.length;
   }
 
-  /** Endpoints subscribed to this event (all events when `events` is absent). */
-  endpointsFor(event: WebhookEvent): WebhookConfig[] {
-    return this.configs.filter((c) => !c.events || c.events.includes(event));
+  /** Endpoints carrying a per-agent filter (v0.67.0; for /v1/health). */
+  get agentFilteredEndpointCount(): number {
+    return this.configs.filter((c) => c.agents !== undefined).length;
+  }
+
+  /**
+   * Endpoints subscribed to this event (all events when `events` is
+   * absent) and, when `agentId` is given, admitting that agent under
+   * their per-agent filter (v0.67.0).
+   */
+  endpointsFor(event: WebhookEvent, agentId?: string): WebhookConfig[] {
+    return this.configs.filter(
+      (c) =>
+        (!c.events || c.events.includes(event)) &&
+        (agentId === undefined || endpointMatchesAgent(c, agentId)),
+    );
   }
 
   /**
@@ -455,7 +515,7 @@ export class WebhookDispatcher {
     intent: RvnIntent,
     extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging'] } = {},
   ): Promise<number> {
-    const targets = this.endpointsFor(event);
+    const targets = this.endpointsFor(event, intent.agentId);
     if (targets.length === 0) return 0;
     const body = JSON.stringify(buildWebhookPayload(event, intent, extra));
     const failed: string[] = [];
@@ -492,7 +552,7 @@ export class WebhookDispatcher {
     failed: string[];
     failures: Array<{ endpoint: string; payload: WebhookPayload; attempts: number; error: string }>;
   }> {
-    const targets = this.endpointsFor(event);
+    const targets = this.endpointsFor(event, intent.agentId);
     if (targets.length === 0) return { delivered: [], failed: [], failures: [] };
     const payload = buildWebhookPayload(event, intent, extra);
     const body = JSON.stringify(payload);
@@ -522,7 +582,8 @@ export class WebhookDispatcher {
    * (duplicate URLs with different secrets each get their own ping, so
    * every secret is verified). Per-event subscriptions are ignored on
    * purpose: an endpoint subscribed only to `intent.executed` still
-   * needs its reachability and signature handling verified. Each
+   * needs its reachability and signature handling verified; the
+   * per-agent filter is ignored too (the ping carries no agent). Each
    * endpoint's own secret and retry options apply, exactly like a real
    * event. Returns null when `endpoint` names no configured endpoint;
    * an empty `results` when nothing is configured at all. Never throws
@@ -557,14 +618,32 @@ export class WebhookDispatcher {
    * secret signs the replay); an endpoint that is no longer configured
    * is still replayed to, unsigned, because the operator explicitly
    * asked for the recovery. Never throws: the outcome is reported.
+   *
+   * Per-agent filtering (v0.67.0): when several entries share the URL,
+   * the replay routes to the first whose agent filter admits the
+   * payload's agent, so it is signed with that entry's secret. When
+   * entries exist for the URL but every one excludes the agent, the
+   * replay is refused as `filtered` (attempts 0, nothing sent) — the
+   * endpoint declared it does not want that agent's events. Only a URL
+   * with no entry at all keeps the unsigned explicit-recovery path.
    */
   async replay(
     endpoint: string,
     payload: WebhookPayload,
-  ): Promise<{ ok: boolean; attempts: number; error?: string }> {
-    const config = this.configs.find((c) => c.url === endpoint) ?? { url: endpoint };
+  ): Promise<{ ok: boolean; attempts: number; error?: string; filtered?: boolean }> {
+    const candidates = this.configs.filter((c) => c.url === endpoint);
+    const config = candidates.find((c) => endpointMatchesAgent(c, payload.agentId));
+    if (candidates.length > 0 && !config) {
+      return {
+        ok: false,
+        attempts: 0,
+        filtered: true,
+        error: `endpoint agent filter excludes agent '${payload.agentId}' — nothing sent`,
+      };
+    }
+    const target = config ?? { url: endpoint };
     const result = await this.attemptEndpoint(
-      config,
+      target,
       JSON.stringify(payload),
       payload.event,
       { 'x-rvn-replay': '1' },

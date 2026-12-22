@@ -17,6 +17,9 @@
  *     sweep, the remaining letters for that endpoint are skipped for
  *     that sweep (their cooldowns are untouched) — one probe per sweep
  *     per down endpoint, not one per queued letter;
+ *   - the per-agent filter (v0.67.0): a letter whose agent the
+ *     endpoint's filter now excludes is skipped without sending (and
+ *     without consuming the batch limit or marking the endpoint down);
  *   - a max age: letters older than `maxAgeMs` are never auto-replayed.
  *     They stay pending for an operator to inspect and replay (or not)
  *     manually — auto-replay never drops a letter, it only declines to
@@ -141,7 +144,7 @@ export interface DeadLetterAutoReplayDeps {
    * whether the endpoint accepted it; a throw counts as a failure for
    * that letter (and its endpoint) and never aborts the sweep.
    */
-  replay: (letter: WebhookDeadLetter) => Promise<{ ok: boolean }>;
+  replay: (letter: WebhookDeadLetter) => Promise<{ ok: boolean; filtered?: boolean }>;
   /** Optional log sink for per-letter failures (the sweep never throws). */
   log?: (message: string) => void;
 }
@@ -163,6 +166,12 @@ export interface DeadLetterAutoReplayResult {
   skippedEndpointDown: number;
   /** Eligible letters not reached because the batch limit was spent. */
   skippedBatchLimit: number;
+  /**
+   * Letters the endpoint's per-agent filter now excludes (v0.67.0):
+   * not sent, not counted as attempted, and the endpoint is not marked
+   * down — its other agents' letters still replay this sweep.
+   */
+  skippedFiltered: number;
 }
 
 /**
@@ -185,6 +194,7 @@ export async function checkDeadLetterAutoReplay(
     skippedTooOld: 0,
     skippedEndpointDown: 0,
     skippedBatchLimit: 0,
+    skippedFiltered: 0,
   };
   const ordered = [...deps.pending].sort(
     (a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id),
@@ -211,14 +221,24 @@ export async function checkDeadLetterAutoReplay(
     }
     result.attempted++;
     let ok: boolean;
+    let filtered = false;
     try {
-      ok = (await deps.replay(letter)).ok;
+      const outcome = await deps.replay(letter);
+      ok = outcome.ok;
+      filtered = outcome.filtered === true;
     } catch (err) {
       deps.log?.(
         `dead-letter auto-replay failed for ${letter.id}: ` +
           (err instanceof Error ? err.message : String(err)),
       );
       ok = false;
+    }
+    if (filtered) {
+      // Nothing was sent (v0.67.0 agent filter): the letter does not
+      // consume the batch limit and the endpoint is not down.
+      result.attempted--;
+      result.skippedFiltered++;
+      continue;
     }
     if (ok) {
       result.delivered++;

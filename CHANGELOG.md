@@ -1,4 +1,76 @@
 # Changelog
+## 2026-12-22 — v0.67.0 (Per-agent webhook filtering, item complete)
+
+- Per-agent webhook filtering: a receiver for one agent no longer
+  sees every agent's activity. `RVN_WEBHOOKS_JSON` entries take an
+  optional `agents` filter — exact agentIds, or `["*"]` for all
+  agents; omitted means all agents, and the legacy `RVN_WEBHOOK_URL`
+  endpoint stays unfiltered. Parsing trims and dedups, and an entry
+  whose filter names nobody (empty list, blanks only, non-array) is
+  skipped rather than silently widened to all agents — the same
+  stance as the `events` subscription. New `endpointMatchesAgent()`
+  in `src/webhooks/dispatcher.ts`; `endpointsFor(event, agentId)`
+  composes the agent filter with the event subscription, and
+  `deliver`/`deliverDetailed` route on `intent.agentId`, so holds,
+  executions, denials, and hold-aging events all respect it.
+- Dead-letter replay honors the filter: a replay routes to the
+  configured entry for its URL whose filter admits the payload's
+  agent — duplicate URLs with different filters/secrets each serve
+  their own agents, signed with the matching entry's secret — and
+  when every entry for the URL excludes that agent (the operator
+  narrowed the filter after the letter persisted) the replay is
+  refused as `filtered` without sending, since resending would leak
+  that agent's events to a receiver that declared it does not want
+  them. Single replay answers 409 with `filtered: true`, the letter
+  untouched (no attempt recorded, so widening the filter makes it
+  replayable again) and the refusal audited as
+  `WEBHOOK_DELIVERY_FAILED` with `filtered: true`; batch replay
+  reports `filtered` per letter plus a top-level count (included in
+  `failed`); auto-replay skips filtered letters silently — no audit
+  spam every sweep, no batch-limit consumption, endpoint not marked
+  down (`skippedFiltered` in the sweep result). Removing the endpoint
+  from the config entirely keeps the existing unsigned
+  explicit-recovery replay. Test pings ignore the agent filter,
+  exactly like event subscriptions (the payload carries no agent).
+- `/v1/health` reports `webhooks.agentFilteredEndpoints`. No new
+  route or tool: the OpenAPI spec's dead-letter replay
+  descriptions/schemas document the filtered refusal (the drift test
+  covers them). `initialize` now reports server version 0.67.0
+  (`src/mcp.ts`, `package.json`, `langchain_rvn/pyproject.toml`);
+  README gained the previously undocumented multi-endpoint
+  `RVN_WEBHOOKS_JSON` paragraph (events/agents/retry fields) and
+  `.env.example` a Webhooks section. The mcp-smoke and mcp-auth
+  version assertions moved to 0.67.0.
+- New checks: `pnpm test:webhook-agent-filter`
+  (`demo/webhook-agent-filter-test.ts`, 24 checks — parse units:
+  exact/`*`/messy kept, empty/blank/non-array entries skipped;
+  match units; dispatch routing for alice/bob/unlisted agents with
+  event+agent composition; duplicate-URL replay signing per agent;
+  filtered refusal sending nothing; unconfigured-endpoint unsigned
+  replay intact; ping bypass; auto-replay sweep skip accounting;
+  a booted-API integration — alice/bob issues reach only their
+  endpoints plus `*` and legacy, health counts — and a
+  duplicate-URL API whose receiver starts down, proving each
+  agent's replay lands signed with the matching entry's secret and
+  the chain stays valid). The filtered-replay 409 itself needs a
+  config change across a restart with a persistent store (letters
+  do not survive a memory-store restart), so it is covered at the
+  dispatcher/sweep unit level. `pnpm build` clean, `pnpm demo`
+  green (ALLOW/DENY/REQUIRE_APPROVAL → approve, audit chain valid),
+  `pnpm mcp-smoke` all green (fresh API), all 50 `demo/*-test.ts`
+  suites swept individually, exit 0 each, plus
+  `pnpm test:langchain` ALL GREEN.
+- Environment note: no `pnpm` binary on this VM — verification ran
+  the direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new
+  `test:webhook-agent-filter` script. No local Postgres on this VM,
+  so the Postgres live legs were skipped, as in recent sessions;
+  the slice needs no migration.
+- The per-agent webhook filtering item is complete; the backlog
+  still holds three items, so none were appended. The next top item
+  is the archive verification CLI.
 ## 2026-12-20 — v0.66.0 (Webhook test ping + payload versioning, item complete)
 
 - Webhook test ping: a receiver no longer has to wait for a real

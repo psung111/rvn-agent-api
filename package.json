@@ -71,9 +71,10 @@
     "test:unique": "tsx demo/unique-test.ts",
     "test:wallet": "tsx demo/wallet-test.ts",
     "test:wallets": "tsx demo/per-agent-wallet-test.ts",
+    "test:webhook-agent-filter": "tsx demo/webhook-agent-filter-test.ts",
     "test:webhook-ping": "tsx demo/webhook-ping-test.ts",
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.66.0"
+  "version": "0.67.0"
 }
