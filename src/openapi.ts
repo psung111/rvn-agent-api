@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.67.0',
+    version: '0.68.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -1506,8 +1506,9 @@ export const openApiDocument = {
         tags: ['Observability'],
         summary: 'Hash-chained audit trail',
         description:
-          'The tail of the retained audit chain plus whether it verifies. Archived slices are not ' +
-          'included — they live in the archive files (see POST /v1/audit/archive).',
+          'The tail of the retained audit chain (newest first) plus whether it verifies and the ' +
+          'oldest retained entry, the anchor an archive continuity proof checks. Archived slices ' +
+          'are not included — they live in the archive files (see POST /v1/audit/archive).',
         parameters: [
           {
             name: 'limit',
@@ -1518,15 +1519,20 @@ export const openApiDocument = {
         ],
         responses: {
           '200': {
-            description: 'Chain validity + entries, newest last.',
+            description: 'Chain validity, tail entries (newest first), and the oldest retained entry.',
             content: {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['chainValid', 'entries'],
+                  required: ['chainValid', 'entries', 'oldest'],
                   properties: {
                     chainValid: { type: 'boolean' },
                     entries: { type: 'array', items: { $ref: '#/components/schemas/AuditEntry' } },
+                    oldest: {
+                      allOf: [{ $ref: '#/components/schemas/AuditEntry' }],
+                      nullable: true,
+                      description: 'Oldest retained entry (null when the chain is empty); after a retention prune its prevHash is the archive head hash.',
+                    },
                   },
                 },
               },

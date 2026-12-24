@@ -2545,7 +2545,15 @@ async function main() {
 
   app.get('/v1/audit', async (req) => {
     const q = req.query as { limit?: string };
-    return { chainValid: (await store.audit.verify()) === -1, entries: await store.audit.tail(Number(q.limit ?? 50)) };
+    // `oldest` (v0.68.0) is the retained chain's first entry — the anchor
+    // an archive's continuity proof checks (its seq must be the archive's
+    // lastSeq + 1 and its prevHash the archive head hash) without shipping
+    // the whole retained chain. Null when the chain is empty.
+    return {
+      chainValid: (await store.audit.verify()) === -1,
+      entries: await store.audit.tail(Number(q.limit ?? 50)),
+      oldest: (await store.audit.oldest()) ?? null,
+    };
   });
 
   /**

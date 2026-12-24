@@ -126,7 +126,21 @@ pnpm cli dead-letters                              # webhook deliveries that exh
 pnpm cli dead-letters --resolved                   # include letters a replay already landed
 pnpm cli replay <dead-letter-id>                   # re-send one letter to its endpoint
 pnpm cli replay --all                              # drain pending letters, oldest first
+pnpm cli verify-archive audit-archives/*.json      # verify retention archives offline
+pnpm cli verify-archive audit-archives/*.json --live  # + continuity vs the retained chain
 ```
+
+`verify-archive` (v0.68.0) checks each archive file's header against its
+entries, seq contiguity, and internal hash chain — naming the exact
+disagreement (a tampered entry, a header mismatch, a dropped entry) —
+and that the set chains together with no gaps or overlaps, so a file
+back from cold storage needs no hand-rolled code to trust. With `--live`
+it also proves continuity with the retained chain: the oldest retained
+entry (now reported by `GET /v1/audit`) must start exactly where the
+newest archive ended, linking to its head hash; a gap (a later archive
+not passed, or lost history) and an indeterminate overlap (archive not
+yet pruned, boundary beyond the returned tail) are reported as such,
+never as proven. Exit 0 only when everything asked for verified.
 
 Flags: `--api <url>` (default `$RVN_API_URL` or `http://127.0.0.1:3001`),
 `--key <key>` (default `$RVN_API_KEY`, sent as `Bearer` and never printed),

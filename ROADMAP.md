@@ -2233,11 +2233,44 @@ and logs the result in CHANGELOG.md.
   each, `pnpm test:langchain` ALL GREEN. The backlog still holds
   three items, so none were appended. The next top item is the
   archive verification CLI.
-- [ ] **Archive verification CLI** — retention archives carry a
-  chain proof, but verifying one means hand-rolled code: add an
-  operator CLI command that verifies an archive file offline (header,
-  internal chain, head hash) and, given the live API, proves continuity
-  with the retained chain.
+- [x] 2026-12-24 — v0.68.0 Archive verification CLI (item complete):
+  `pnpm cli verify-archive <file>... [--live]` verifies retention
+  archives without hand-rolled code. New `src/audit/archive-verify.ts`
+  — `verifyArchiveDocument()` parses an untrusted document (shape
+  first, never a throw) and names the exact disagreement: header
+  firstSeq/lastSeq/prevHash/headHash vs the entries, seq-range vs
+  entry-count, non-contiguity, malformed entries, or the internal
+  chain's first broken seq; `chainArchives()` requires the set to form
+  one unbroken run (sorted by firstSeq, so a lexicographic shell glob
+  works; overlaps, gaps, and hash-link mismatches named);
+  `assessContinuity()` is three-valued — proven (retained chain starts
+  at lastSeq + 1 linking to the head hash, boundary entry in the tail
+  links, or nothing retained), broken (gap past the boundary, wrong
+  link), indeterminate (archive overlaps the retained chain and the
+  boundary is beyond the returned tail — reported UNKNOWN, never as
+  proven). `--live` fetches `GET /v1/audit?limit=500`, requires the
+  server's chainValid verdict, recomputes the tail locally like the
+  `audit` command, and assesses continuity from the oldest retained
+  entry — which `GET /v1/audit` now reports as `oldest` (null when
+  empty; OpenAPI updated, including the tail order corrected to
+  newest-first). Offline mode never touches the API; unreadable /
+  non-JSON files fail per-file; `--json` prints the structured verdict;
+  exit 0 only when everything asked for verified, 1 on any failure,
+  2 on usage errors. No new MCP/LangChain tool: archive files are
+  operator cold storage, never agent-facing (the adapters proxy the
+  audit route, so `oldest` rides through). Verified with new
+  `pnpm test:archive-verify` (`demo/archive-verify-test.ts`, 43
+  checks: verifier verdicts per failure mode, set chaining, continuity
+  proven/broken/indeterminate, CLI offline/multi-file/--json/usage and
+  --live proven/gap/unknown/server-invalid/locally-broken-tail/
+  pre-v0.68.0-API/unreachable over a fake transport + injected reader,
+  plus a booted-API leg — real archive file verified offline and
+  --live, spawned CLI binary, tampered copy fails, `oldest` reported);
+  `pnpm build` clean, `pnpm demo` green, `pnpm mcp-smoke` all green
+  (fresh API), all 51 `demo/*-test.ts` suites swept individually,
+  exit 0 each, `pnpm test:langchain` ALL GREEN (116 PASS). The backlog
+  was down to two items, so five new items were appended below from
+  real product needs. The next top item is approval escalation.
 - [ ] **Approval escalation to a fallback approver** — hold-aging
   reminders go to the same approvers who already ignored the hold: add
   a policy/env-configured escalation delay after which the reminder
@@ -2248,6 +2281,31 @@ and logs the result in CHANGELOG.md.
   contract: add a small typed client (same route coverage, DENY as a
   value not an exception, API-key passthrough) with its own test
   against the mock API.
+- [ ] **Idempotency keys for submits** — an agent that retries a submit
+  after a network timeout can issue twice: accept an
+  `Idempotency-Key` header (or body field) on the submit routes, store
+  the first decision/execution result under (agentId, key), and replay
+  it verbatim on a retry instead of re-evaluating — with a TTL and a
+  conflict error when the same key carries a different payload.
+- [ ] **Scheduled audit auto-archive** — retention archiving is manual
+  (POST /v1/audit/archive): add an opt-in sweep (env interval, like
+  dead-letter auto-replay) that archives + prunes past the retention
+  cutoff on its own, audited the same way, so a forgotten cron cannot
+  let the chain grow unbounded.
+- [ ] **Backup verification CLI** — the store backup document carries a
+  checksum and chain proof, but verifying a file from cold storage
+  means booting an API and attempting a restore: add
+  `pnpm cli verify-backup <file>` that checks the seal offline
+  (checksum, counts, audit chain + proof) and names the exact
+  disagreement, mirroring verify-archive.
+- [ ] **Issue-budget remaining endpoint** — an agent cannot see how
+  much of its 24h issue budget is left before it submits and gets
+  denied: add `GET /v1/budget/:agentId` (spent, remaining, window
+  reset time, per the live policy) with MCP + LangChain coverage.
+- [ ] **Rate-limit response headers** — a 429 tells the agent nothing
+  about when to retry: add `Retry-After` (and remaining/reset headers
+  on submit responses) computed from the token bucket snapshot, so
+  well-behaved agents back off instead of hammering.
 
 ## Done
 

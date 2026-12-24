@@ -1,4 +1,71 @@
 # Changelog
+## 2026-12-24 — v0.68.0 (Archive verification CLI, item complete)
+
+- Archive verification CLI: a retention archive back from cold storage
+  no longer needs hand-rolled code to trust. New
+  `pnpm cli verify-archive <file>... [--live]` — offline by default
+  (the API is never touched), it checks each file's header against its
+  entries (firstSeq/lastSeq/prevHash/headHash), seq contiguity, and
+  the internal hash chain, naming the exact disagreement instead of a
+  bare broken seq: a tampered entry, a header mismatch, a dropped
+  entry, a malformed entry, an unreadable or non-JSON file. Multiple
+  files must chain together as one unbroken run (sorted by firstSeq,
+  so a lexicographic shell glob works; overlaps, gaps, and hash-link
+  mismatches are named), which is how a multi-archive history is
+  verified end to end. New `src/audit/archive-verify.ts` —
+  `verifyArchiveDocument()` (shape-first parsing of an untrusted
+  document, never a throw), `chainArchives()`, and
+  `assessContinuity()`.
+- `--live` additionally proves continuity with the retained chain: it
+  fetches `GET /v1/audit?limit=500`, requires the server's
+  `chainValid` verdict, recomputes the returned tail locally (like
+  the `audit` command), and checks the boundary from the oldest
+  retained entry — which `GET /v1/audit` now reports as `oldest`
+  (null when the chain is empty; the OpenAPI spec documents it and
+  the tail order is corrected to newest-first). The verdict is
+  three-valued on purpose: proven (retained chain starts exactly at
+  lastSeq + 1 linking to the archive head hash, the boundary entry in
+  the tail links, or nothing is retained), broken (seqs between the
+  archive set and the retained chain are unaccounted for, or the link
+  hash differs), or indeterminate (archive not yet pruned and the
+  boundary entry is beyond the returned tail — reported UNKNOWN,
+  never as proven). A pre-v0.68.0 API without `oldest` fails plainly.
+  `--json` prints the structured verdict; exit 0 only when everything
+  asked for verified, 1 on any failure, 2 on usage errors.
+- No new MCP/LangChain tool: archive files are operator cold storage,
+  never agent-facing; the adapters proxy the audit route, so `oldest`
+  rides through unchanged. `initialize` now reports server version
+  0.68.0 (`src/mcp.ts`, `package.json`, `langchain_rvn/pyproject.toml`,
+  OpenAPI `info.version`); README "Operator CLI" gained the command
+  and its semantics. The mcp-smoke and mcp-auth version assertions
+  moved to 0.68.0.
+- New checks: `pnpm test:archive-verify`
+  (`demo/archive-verify-test.ts`, 43 checks — verifier verdicts per
+  failure mode, set chaining incl. overlap/gap/unlinked, continuity
+  proven/broken/indeterminate/empty, CLI offline/multi-file/--json/
+  usage and --live proven/gap/unknown/server-invalid/locally-broken
+  tail/pre-v0.68.0 API/unreachable over a fake transport + injected
+  file reader; plus a booted-API leg — a real archive file verified
+  offline and --live through the real client, the spawned CLI binary,
+  a tampered copy failing, and `oldest` reported by the audit route).
+  `pnpm build` clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL
+  → approve, audit chain valid), `pnpm mcp-smoke` all green (fresh
+  API), all 51 `demo/*-test.ts` suites swept individually, exit 0
+  each, plus `pnpm test:langchain` ALL GREEN (116 PASS).
+- Environment note: no `pnpm` binary on this VM — verification ran
+  the direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:archive-verify`
+  script. No local Postgres on this VM, so the Postgres live legs
+  were skipped, as in recent sessions; the slice needs no migration
+  (`oldest` reads through the existing audit seam).
+- The archive verification CLI item is complete; the backlog was down
+  to two items, so five new items were appended to ROADMAP.md from
+  real product needs: idempotency keys for submits, scheduled audit
+  auto-archive, backup verification CLI, issue-budget remaining
+  endpoint, and rate-limit response headers. The next top item is
+  approval escalation to a fallback approver.
 ## 2026-12-22 — v0.67.0 (Per-agent webhook filtering, item complete)
 
 - Per-agent webhook filtering: a receiver for one agent no longer

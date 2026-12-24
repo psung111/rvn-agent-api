@@ -28,6 +28,7 @@
     "test:approvals": "tsx demo/approval-notify-test.ts",
     "test:approver-stats": "tsx demo/approver-stats-test.ts",
     "test:archive": "tsx demo/archive-test.ts",
+    "test:archive-verify": "tsx demo/archive-verify-test.ts",
     "test:auth": "tsx demo/auth-test.ts",
     "test:auto-replay": "tsx demo/auto-replay-test.ts",
     "test:backup": "tsx demo/backup-test.ts",
@@ -76,5 +77,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.67.0"
+  "version": "0.68.0"
 }

@@ -1,7 +1,8 @@
 /**
- * Operator CLI commands (v0.60.0) — the hold workflow (pending / approve /
+ * Operator CLI commands (v0.68.0) — the hold workflow (pending / approve /
  * deny, v0.51.0), audit-chain verification and policy read/set (v0.52.0),
- * plus webhook dead-letter listing and replay (v0.60.0).
+ * webhook dead-letter listing and replay (v0.60.0), plus offline audit
+ * archive verification with an optional live continuity proof (v0.68.0).
  *
  * Everything here is pure over a `CliTransport`: `runCli` takes the
  * transport and the raw argv and returns `{ exitCode, stdout, stderr }`,
@@ -30,8 +31,16 @@
  * CLI rejects them first — but ranges, half-pairs, and bad regexes are
  * the server's 400, surfaced verbatim).
  */
+import { readFile } from 'node:fs/promises';
 import { formatAgeMs } from '../approvals/hold-aging.js';
 import { verifyChain, type AuditEntry } from '../audit.js';
+import {
+  assessContinuity,
+  chainArchives,
+  verifyArchiveDocument,
+  type ContinuityVerdict,
+} from '../audit/archive-verify.js';
+import type { AuditArchive } from '../audit/archive.js';
 
 export interface CliTransport {
   get(path: string): Promise<{ status: number; body: unknown }>;
@@ -75,6 +84,8 @@ Commands:
   dead-letters [--resolved] [--limit n]  list webhook dead letters (pending first)
   replay <dead-letter-id>                re-send one dead letter to its endpoint
   replay --all [--limit n]               replay pending dead letters, oldest first
+  verify-archive <file>... [--live]      verify audit archive file(s) offline; --live also
+                                         proves continuity with the retained chain
   help                                   show this help
 
 Policy fields (set): maxIssueQtyBaseUnits, approvalAboveIssueQtyBaseUnits,
@@ -97,6 +108,8 @@ Examples:
   pnpm cli policy set agent-1 decisionTtlSeconds=300 allowedDestinations=addr1,addr2
   pnpm cli dead-letters
   pnpm cli replay --all
+  pnpm cli verify-archive audit-archives/audit-archive-0-999.json
+  pnpm cli verify-archive audit-archives/*.json --live
   RVN_API_KEY=rvn_... pnpm cli pending --json`;
 
 interface ParsedArgs {
@@ -113,6 +126,8 @@ interface ParsedArgs {
   resolved: boolean;
   /** replay: batch-drain every pending letter instead of one id. */
   all: boolean;
+  /** verify-archive: also prove continuity against the live API. */
+  live: boolean;
   error?: string;
 }
 
@@ -131,6 +146,7 @@ export function parseArgs(argv: string[], env: CliEnv): ParsedArgs {
     approver: DEFAULT_APPROVER,
     resolved: false,
     all: false,
+    live: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -144,6 +160,10 @@ export function parseArgs(argv: string[], env: CliEnv): ParsedArgs {
     }
     if (arg === '--all') {
       parsed.all = true;
+      continue;
+    }
+    if (arg === '--live') {
+      parsed.live = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') {
@@ -741,11 +761,183 @@ async function runReplay(client: CliTransport, parsed: ParsedArgs): Promise<CliR
   };
 }
 
+
+// ---- audit archive verification (v0.68.0) ----
+
+/** Injectable file reader so units verify archives without touching disk. */
+export interface CliDeps {
+  readFile?: (path: string) => Promise<string>;
+}
+
+interface ArchiveFileResult {
+  file: string;
+  ok: boolean;
+  firstSeq?: number;
+  lastSeq?: number;
+  entries?: number;
+  headHash?: string;
+  error?: string;
+}
+
+async function runVerifyArchive(
+  client: CliTransport,
+  parsed: ParsedArgs,
+  deps: CliDeps,
+): Promise<CliResult> {
+  if (parsed.positionals.length === 0) {
+    return { exitCode: 2, stdout: '', stderr: `error: verify-archive needs at least one archive file\n${USAGE}\n` };
+  }
+  if (parsed.limit !== undefined || parsed.all || parsed.resolved) {
+    return { exitCode: 2, stdout: '', stderr: `error: --limit/--all/--resolved do not apply to verify-archive\n${USAGE}\n` };
+  }
+  const read = deps.readFile ?? ((path: string) => readFile(path, 'utf8'));
+  const results: ArchiveFileResult[] = [];
+  const verified: AuditArchive[] = [];
+  for (const file of parsed.positionals) {
+    let text: string;
+    try {
+      text = await read(file);
+    } catch (err) {
+      results.push({ file, ok: false, error: `cannot read file: ${err instanceof Error ? err.message : String(err)}` });
+      continue;
+    }
+    let doc: unknown;
+    try {
+      doc = JSON.parse(text);
+    } catch {
+      results.push({ file, ok: false, error: 'file is not valid JSON' });
+      continue;
+    }
+    const verdict = verifyArchiveDocument(doc);
+    if (!verdict.ok) {
+      results.push({ file, ok: false, error: verdict.error });
+      continue;
+    }
+    verified.push(verdict.archive);
+    results.push({
+      file,
+      ok: true,
+      firstSeq: verdict.archive.firstSeq,
+      lastSeq: verdict.archive.lastSeq,
+      entries: verdict.archive.entries.length,
+      headHash: verdict.archive.headHash,
+    });
+  }
+
+  // The set must chain together (sorted by firstSeq, so a shell glob in
+  // lexicographic order still works) before continuity means anything.
+  let setError: string | undefined;
+  let sorted: AuditArchive[] = [];
+  if (results.every((r) => r.ok)) {
+    const chained = chainArchives(verified);
+    if (chained.ok) sorted = chained.archives;
+    else setError = chained.error;
+  }
+
+  let continuity: ContinuityVerdict | undefined;
+  let liveError: string | undefined;
+  if (parsed.live && setError === undefined && results.every((r) => r.ok)) {
+    let res: { status: number; body: unknown };
+    try {
+      res = await client.get(`/v1/audit?limit=${AUDIT_MAX_LIMIT}`);
+    } catch (err) {
+      liveError = err instanceof Error ? err.message : String(err);
+      res = { status: 0, body: undefined };
+    }
+    if (liveError === undefined) {
+      if (
+        res.status !== 200 ||
+        !isRecord(res.body) ||
+        typeof res.body.chainValid !== 'boolean' ||
+        !Array.isArray(res.body.entries) ||
+        !(res.body.oldest === null || isAuditEntry(res.body.oldest))
+      ) {
+        liveError =
+          res.status === 200
+            ? 'the API returned a malformed audit response (oldest entry missing — is it running v0.68.0 or later?)'
+            : apiError(res.status, res.body).replace(/^error: /, '');
+      } else if (res.body.chainValid !== true) {
+        continuity = { status: 'broken', detail: 'the live retained chain does not verify (server verdict)' };
+      } else {
+        const tail = res.body.entries as unknown[];
+        if (!tail.every(isAuditEntry)) {
+          liveError = 'the API returned malformed audit entries';
+        } else {
+          // Trust nothing not recomputed: the returned tail must verify
+          // locally, anchored at its oldest entry's prevHash, like `audit`.
+          const ascending = [...(tail as AuditEntry[])].reverse();
+          const localBroken =
+            ascending.length === 0 ? -1 : verifyChain(ascending, ascending[0]!.prevHash);
+          if (localBroken !== -1) {
+            continuity = {
+              status: 'broken',
+              detail: `the live audit tail does not recompute locally (first broken seq ${localBroken})`,
+            };
+          } else {
+            continuity = assessContinuity(
+              sorted[sorted.length - 1]!,
+              res.body.oldest as AuditEntry | null,
+              tail as AuditEntry[],
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const ok =
+    results.every((r) => r.ok) &&
+    setError === undefined &&
+    liveError === undefined &&
+    (continuity === undefined || continuity.status === 'proven');
+
+  if (parsed.json) {
+    return {
+      exitCode: ok ? 0 : 1,
+      stdout: `${JSON.stringify(
+        {
+          ok,
+          archives: results,
+          ...(setError !== undefined ? { setError } : {}),
+          ...(continuity !== undefined ? { continuity } : {}),
+          ...(liveError !== undefined ? { liveError } : {}),
+        },
+        null,
+        2,
+      )}\n`,
+      stderr: '',
+    };
+  }
+
+  const lines = results.map((r) =>
+    r.ok
+      ? `OK    ${r.file}: seq ${r.firstSeq}–${r.lastSeq} (${r.entries} entries), head ${r.headHash!.slice(0, 12)}…`
+      : `FAIL  ${r.file}: ${r.error}`,
+  );
+  if (setError !== undefined) lines.push(`FAIL  archive set: ${setError}`);
+  if (liveError !== undefined) lines.push(`FAIL  live continuity: ${liveError}`);
+  if (continuity !== undefined) {
+    const label =
+      continuity.status === 'proven' ? 'OK   ' : continuity.status === 'broken' ? 'FAIL ' : 'UNKNOWN';
+    lines.push(`${label} continuity: ${continuity.detail}`);
+  }
+  if (ok && sorted.length > 0) {
+    const first = sorted[0]!;
+    const last = sorted[sorted.length - 1]!;
+    lines.push(
+      `archive set valid: seq ${first.firstSeq}–${last.lastSeq} across ${sorted.length} file(s)` +
+        (continuity !== undefined ? ', continuous with the retained chain' : ' (offline; pass --live to prove continuity)'),
+    );
+  }
+  return { exitCode: ok ? 0 : 1, stdout: `${lines.join('\n')}\n`, stderr: '' };
+}
+
 /** Run one CLI invocation against a transport. Never throws for API or usage errors. */
 export async function runCli(
   client: CliTransport,
   argv: string[],
   env: CliEnv,
+  deps: CliDeps = {},
 ): Promise<CliResult> {
   const parsed = parseArgs(argv, env);
   if (parsed.error !== undefined) {
@@ -769,6 +961,8 @@ export async function runCli(
       return runDeadLetters(client, parsed);
     case 'replay':
       return runReplay(client, parsed);
+    case 'verify-archive':
+      return runVerifyArchive(client, parsed, deps);
     default:
       return { exitCode: 2, stdout: '', stderr: `error: unknown command ${parsed.command}\n${USAGE}\n` };
   }
