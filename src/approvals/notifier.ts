@@ -10,6 +10,12 @@
  * so different agents' holds can land in different chats; everyone else goes
  * to TELEGRAM_APPROVAL_CHAT_ID.
  *
+ * Fallback routing (v0.69.0): TELEGRAM_APPROVAL_FALLBACK_CHAT_ID (with
+ * per-agent overrides in TELEGRAM_APPROVAL_FALLBACK_CHAT_IDS_JSON) is
+ * where a hold escalates when it sits past the escalation delay — a
+ * different person than the primary approver, so a vacation cannot
+ * stall holds until expiry. See src/approvals/escalation.ts.
+ *
  * Every hold message carries Approve / Deny inline buttons. Button taps come
  * back through POST /v1/telegram/webhook as callback queries and resolve the
  * intent through the same path as the HTTP approve/deny routes.
@@ -40,6 +46,16 @@ export interface ApprovalNotifier {
    * original hold message, so the approver can act from the reminder.
    */
   notifyAging(intent: RvnIntent, decision: Decision, ageMs: number): Promise<void>;
+  /**
+   * Escalate a stale hold to the fallback approver (v0.69.0): sent
+   * once per hold after it has sat past the escalation delay, to the
+   * fallback chat with the same buttons. Resolves true when a message
+   * actually went to a fallback chat distinct from the primary chat;
+   * false when no fallback is configured for this agent or it is the
+   * same chat (the primary approver already has the reminder — a
+   * duplicate ping to the same chat escalates to nobody).
+   */
+  notifyEscalation(intent: RvnIntent, decision: Decision, ageMs: number): Promise<boolean>;
 }
 
 /** Where a hold notification landed, so the message can be edited later. */
@@ -56,6 +72,10 @@ export interface TelegramConfig {
   defaultChatId: string;
   /** Per-agent overrides: agentId -> chat id. */
   chatIdsByAgent: Record<string, string>;
+  /** Fallback chat for escalated holds (v0.69.0); absent = no fallback. */
+  fallbackChatId?: string;
+  /** Per-agent fallback overrides: agentId -> chat id. */
+  fallbackChatIdsByAgent: Record<string, string>;
 }
 
 function parseChatRoutes(raw: string | undefined): Record<string, string> {
@@ -80,16 +100,34 @@ export function telegramConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Tel
   const botToken = env.TELEGRAM_APPROVAL_BOT_TOKEN;
   const defaultChatId = env.TELEGRAM_APPROVAL_CHAT_ID;
   if (!botToken || !defaultChatId) return null;
+  const fallbackChatId = env.TELEGRAM_APPROVAL_FALLBACK_CHAT_ID;
   return {
     botToken,
     defaultChatId,
     chatIdsByAgent: parseChatRoutes(env.TELEGRAM_APPROVAL_CHAT_IDS_JSON),
+    ...(fallbackChatId ? { fallbackChatId } : {}),
+    fallbackChatIdsByAgent: parseChatRoutes(env.TELEGRAM_APPROVAL_FALLBACK_CHAT_IDS_JSON),
   };
 }
 
 /** Route a hold notification to the agent's dedicated chat, or the default. */
 export function chatIdFor(config: TelegramConfig, agentId: string): string {
   return config.chatIdsByAgent[agentId] ?? config.defaultChatId;
+}
+
+/**
+ * Route an escalated hold to the agent's fallback chat (per-agent
+ * override first, then the default fallback). Undefined when no
+ * fallback is configured for this agent — escalation then rides the
+ * webhook channel only.
+ */
+export function fallbackChatIdFor(config: TelegramConfig, agentId: string): string | undefined {
+  return config.fallbackChatIdsByAgent[agentId] ?? config.fallbackChatId;
+}
+
+/** Whether any fallback chat is configured (default or per-agent). */
+export function hasFallbackChat(config: TelegramConfig | null): boolean {
+  return config !== null && (config.fallbackChatId !== undefined || Object.keys(config.fallbackChatIdsByAgent).length > 0);
 }
 
 function opLabel(intent: RvnIntent): string {
@@ -158,6 +196,41 @@ export function formatHoldAgingMessage(intent: RvnIntent, decision: Decision, ag
     `waiting since: ${waitingSince}`,
     ``,
     `To approve (replace <API> with your host):`,
+    `curl -X POST <API>/v1/intents/${intent.id}/approve \\`,
+    `  -H 'content-type: application/json' -d '{"approver":"you"}'`,
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * Human-readable escalation message (v0.69.0), sent to the fallback
+ * chat. Same public facts as the aging reminder, framed as an
+ * escalation so the fallback approver knows the primary approver has
+ * not acted and the hold is theirs to resolve before it expires.
+ */
+export function formatHoldEscalationMessage(intent: RvnIntent, decision: Decision, ageMs: number): string {
+  const waitingSince = new Date(decision.decidedAtMs).toISOString();
+  const expires = new Date(decision.expiresAtMs).toISOString();
+  const quorum = quorumProgressOf(decision);
+  const lines = [
+    `🚨 Escalated — RVN agent intent held ${formatAgeMs(ageMs)}, primary approver has not acted`,
+    ``,
+    `op:        ${opLabel(intent)}`,
+    `intent:    ${intent.id}`,
+    `agent:     ${intent.agentId}`,
+    `asset:     ${intent.assetName}`,
+    `qty:       ${intent.qtyBaseUnits} base units`,
+    `dest:      ${intent.destination}`,
+    `reasons:   ${decision.reasonCodes.join(', ')}`,
+    ...(quorum
+      ? [
+          `approvals: ${quorum.approvalsReceived}/${quorum.approvalsRequired}${quorum.approversTotal !== undefined ? ` of ${quorum.approversTotal}` : ''}`,
+        ]
+      : []),
+    `waiting since: ${waitingSince}`,
+    `expires:   ${expires}`,
+    ``,
+    `You are the fallback approver for this hold. To approve (replace <API> with your host):`,
     `curl -X POST <API>/v1/intents/${intent.id}/approve \\`,
     `  -H 'content-type: application/json' -d '{"approver":"you"}'`,
   ];
@@ -269,6 +342,25 @@ export class TelegramApprovalNotifier implements ApprovalNotifier {
     };
     await this.send(body);
   }
+
+  async notifyEscalation(intent: RvnIntent, decision: Decision, ageMs: number): Promise<boolean> {
+    const fallbackChatId = fallbackChatIdFor(this.config, intent.agentId);
+    // No fallback for this agent, or the fallback is the primary chat
+    // itself: sending would ping the same approver who already ignored
+    // the reminder, so report not-notified and let the webhook carry it.
+    if (fallbackChatId === undefined || fallbackChatId === chatIdFor(this.config, intent.agentId)) {
+      return false;
+    }
+    const text = formatHoldEscalationMessage(intent, decision, ageMs).slice(0, MAX_MESSAGE_LEN);
+    const body = {
+      chat_id: fallbackChatId,
+      text,
+      disable_notification: false,
+      reply_markup: buildInlineKeyboard(intent.id),
+    };
+    await this.send(body);
+    return true;
+  }
 }
 
 export class NoopNotifier implements ApprovalNotifier {
@@ -280,6 +372,10 @@ export class NoopNotifier implements ApprovalNotifier {
   }
   async notifyAging(_intent: RvnIntent, _decision: Decision, _ageMs: number): Promise<void> {
     // Intentionally silent: nothing configured, no reminder to send.
+  }
+  async notifyEscalation(_intent: RvnIntent, _decision: Decision, _ageMs: number): Promise<boolean> {
+    // Intentionally silent: nothing configured, no fallback to notify.
+    return false;
   }
 }
 

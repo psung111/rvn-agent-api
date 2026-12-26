@@ -170,6 +170,13 @@ export interface Decision {
    */
   holdAlertedAtMs?: number;
   /**
+   * Approval escalation (v0.69.0): epoch ms when this hold escalated to
+   * the fallback approver. Persisted with the decision like
+   * holdAlertedAtMs, so a restart cannot lose it or double-fire the
+   * escalation. Absent means the hold has never escalated.
+   */
+  holdEscalatedAtMs?: number;
+  /**
    * Telegram hold message (v0.45.0): where the hold notification landed
    * (chat id + message id, as reported by the Bot API's sendMessage
    * response), recorded by the server at notify time. The hold-expiry

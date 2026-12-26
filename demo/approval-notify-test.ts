@@ -90,7 +90,7 @@ async function main() {
     calls.push({ url, body: body as any });
     return { ok: true, status: 200, body: { ok: true, result: { message_id: 777, chat: { id: 85247355 } } } };
   };
-  const config: TelegramConfig = { botToken: TOKEN, defaultChatId: '85247355', chatIdsByAgent: {} };
+  const config: TelegramConfig = { botToken: TOKEN, defaultChatId: '85247355', chatIdsByAgent: {}, fallbackChatIdsByAgent: {} };
   const ref = await new TelegramApprovalNotifier(config, okSender).notify(intent, decision);
   check('sender called once', calls.length === 1);
   check('notify returns the sent message ref (chat + message id)', ref?.chatId === '85247355' && ref?.messageId === 777, ref);
@@ -109,7 +109,7 @@ async function main() {
   );
   check('callback data carries no token', JSON.stringify(buttons).includes(TOKEN) === false);
   const routed = new TelegramApprovalNotifier(
-    { botToken: TOKEN, defaultChatId: '85247355', chatIdsByAgent: { 'agent-1': '999' } },
+    { botToken: TOKEN, defaultChatId: '85247355', chatIdsByAgent: { 'agent-1': '999' }, fallbackChatIdsByAgent: {} },
     okSender,
   );
   calls.length = 0;

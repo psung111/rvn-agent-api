@@ -1,4 +1,83 @@
 # Changelog
+## 2026-12-26 — v0.69.0 (Approval escalation to a fallback approver, item complete)
+
+- Approval escalation: hold-aging reminders went to the same approvers
+  who already ignored the hold, so a vacationing approver could stall
+  it until expiry. Escalation is the opt-in second threshold — set
+  `RVN_HOLD_ESCALATE_AFTER_MS` (1000..7d; unset or malformed disables
+  it, never a guessed default) past the aging threshold and inside
+  the decision TTL, plus a fallback channel, and a hold still pending
+  past the delay routes once to the fallback approver. New
+  `src/approvals/escalation.ts` (`escalationConfigFromEnv`,
+  `isHoldEscalationDue`, `checkHoldEscalation`) mirrors the aging
+  sweep's failure stance: a channel failure never blocks the other
+  channel, the mark, or the audit, and a hold whose flag could not be
+  persisted is not counted, so the next sweep retries instead of
+  silently dropping the escalation.
+- Channels: a fallback Telegram chat
+  (`TELEGRAM_APPROVAL_FALLBACK_CHAT_ID`, per-agent overrides in
+  `TELEGRAM_APPROVAL_FALLBACK_CHAT_IDS_JSON`; bot token and primary
+  chat still required) carrying the same Approve/Deny buttons, and/or
+  the new subscribable `intent.hold_escalated` webhook event
+  (`{ ageMs, escalateAfterMs, quorum? }`). Either alone suffices —
+  webhook-only escalation audits `notified: false` — but with neither
+  configured the server keeps escalation disabled and marks nothing,
+  so adding a channel later still escalates stale holds. A fallback
+  chat equal to the agent's primary chat sends nothing: that approver
+  already has the reminder. Audited as `HOLD_ESCALATED` (new audit
+  kind) with age, delay, notified, and quorum progress; the once is
+  `Decision.holdEscalatedAtMs`, persisted like the aging flag (no
+  migration — decisions JSON-serialize in both stores), and approving
+  or denying clears it. The aging and escalation sweeps now run
+  sequentially in one non-overlapping sweep, each fetching a fresh
+  pending list and merging its flag into the currently stored
+  decision, so the two flags — and any quorum approvals recorded in
+  the meantime — can never clobber each other. For a quorum hold the
+  fallback approver's identity must be on the `quorumApprovers`
+  roster to count, exactly like any other approver. `/v1/health`
+  reports `holdEscalation` (enabled, delay, fallback configured,
+  per-agent fallback routes).
+- No new route or tool: escalation is operator routing, never
+  agent-facing, and the MCP/LangChain adapters already proxy
+  health/audit/pending, so the new fields ride through. The OpenAPI
+  spec's webhook event enums gained `intent.hold_escalated` plus the
+  `escalation` payload field (the drift test covers them).
+  `initialize` now reports server version 0.69.0 (`src/mcp.ts`,
+  `package.json`, `langchain_rvn/pyproject.toml`, OpenAPI
+  `info.version`); README gained an "Approval escalation" section and
+  the Webhooks section lists the sixth event; `.env.example`
+  documents the knobs. The mcp-smoke and mcp-auth version assertions
+  moved to 0.69.0.
+- New checks: `pnpm test:hold-escalation`
+  (`demo/hold-escalation-test.ts`, 70 checks — opt-in config parsing
+  incl. malformed-disables, due/once logic, payload/quorum shape,
+  webhook subscription acceptance, fallback routing (per-agent,
+  default, none, env parsing), escalation message contents, notifier
+  send behavior (fallback distinct, per-agent, same-as-primary sends
+  nothing, no-fallback, noop), sweep failure stances (disabled marks
+  nothing, notified=false still escalates, notify/webhook/mark
+  failures); plus three booted-API legs against Telegram/webhook
+  stubs — fallback+webhook: primary gets hold + aging reminder only,
+  fallback gets one escalation with buttons, webhook fires once,
+  `HOLD_ESCALATED` audited `notified: true`, both flags persist on
+  the pending decision, no repeat across sweeps, the fallback
+  approver approves and executes; webhook-only: fires with
+  `notified: false`; delay set with no channel: health reports
+  disabled, no event, no audit entry, hold left unmarked).
+  `pnpm build` clean, `pnpm demo` green (ALLOW/DENY/REQUIRE_APPROVAL
+  → approve, audit chain valid), `pnpm mcp-smoke` all green (fresh
+  API), all 52 `demo/*-test.ts` suites swept individually, exit 0
+  each, plus `pnpm test:langchain` ALL GREEN (116 PASS).
+- Environment note: no `pnpm` binary on this VM — verification ran
+  the direct equivalents (`node_modules/.bin/tsc`,
+  `node_modules/.bin/tsx`, plus a fresh venv Python with
+  langchain-core for the adapter test); `package.json` scripts are
+  unchanged in content apart from the new `test:hold-escalation`
+  script. No local Postgres on this VM, so the Postgres live legs
+  were skipped, as in recent sessions; the slice needs no migration.
+- The approval escalation item is complete; the backlog still holds
+  six items, so none were appended. The next top item is the
+  TypeScript client SDK.
 ## 2026-12-24 — v0.68.0 (Archive verification CLI, item complete)
 
 - Archive verification CLI: a retention archive back from cold storage

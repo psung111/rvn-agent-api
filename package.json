@@ -40,6 +40,7 @@
     "test:funding-gate": "tsx demo/funding-gate-test.ts",
     "test:guardrail": "tsx demo/guardrail-test.ts",
     "test:hold-aging": "tsx demo/hold-aging-test.ts",
+    "test:hold-escalation": "tsx demo/hold-escalation-test.ts",
     "test:hold-expiry": "tsx demo/hold-expiry-test.ts",
     "test:intent-history": "tsx demo/intent-history-test.ts",
     "test:ipfs": "tsx demo/ipfs-test.ts",
@@ -77,5 +78,5 @@
     "test:webhooks": "tsx demo/webhook-test.ts"
   },
   "type": "module",
-  "version": "0.68.0"
+  "version": "0.69.0"
 }

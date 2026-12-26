@@ -191,7 +191,7 @@ async function main() {
   check('denied message names the denier, no txid', deniedMsg.includes('Denied by telegram:Paul') && !deniedMsg.includes('txid'));
 
   // ===== unit: per-agent chat routing =====
-  const cfg: TelegramConfig = { botToken: 'fake', defaultChatId: '111', chatIdsByAgent: { 'agent-1': '999' } };
+  const cfg: TelegramConfig = { botToken: 'fake', defaultChatId: '111', chatIdsByAgent: { 'agent-1': '999' }, fallbackChatIdsByAgent: {} };
   check('routed agent gets its own chat', chatIdFor(cfg, 'agent-1') === '999');
   check('unrouted agent falls back to default', chatIdFor(cfg, 'agent-9') === '111');
   const fromEnv = telegramConfigFromEnv({

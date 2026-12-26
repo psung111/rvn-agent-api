@@ -71,13 +71,18 @@ import { computeApproverStats } from './ops/approver-stats.js';
 import { renderPrometheusMetrics } from './ops/prometheus.js';
 import { openApiDocument } from './openapi.js';
 import { renderDocsHtml } from './docs.js';
-import { notifierFromEnv, telegramConfigFromEnv } from './approvals/notifier.js';
+import { hasFallbackChat, notifierFromEnv, telegramConfigFromEnv } from './approvals/notifier.js';
 import {
   checkHoldAging,
   holdAgingConfigFromEnv,
   type HoldAgingInfo,
 } from './approvals/hold-aging.js';
 import { checkHoldExpiry, holdExpiryConfigFromEnv } from './approvals/hold-expiry.js';
+import {
+  checkHoldEscalation,
+  escalationConfigFromEnv,
+  type HoldEscalationInfo,
+} from './approvals/escalation.js';
 import { webhookDispatcherFromEnv, WEBHOOK_PAYLOAD_VERSION, type WebhookEvent } from './webhooks/dispatcher.js';
 import { newDeadLetter, type WebhookDeadLetter } from './webhooks/dead-letter.js';
 import {
@@ -134,6 +139,17 @@ const deadLetterAutoReplay = deadLetterAutoReplayConfigFromEnv();
 // change is one rollback call to undo. The '*' default is never archived.
 const policyHistoryLimit = policyHistoryLimitFromEnv();
 const telegramConfig = telegramConfigFromEnv();
+// Approval escalation (v0.69.0): opt-in second threshold — a hold past
+// RVN_HOLD_ESCALATE_AFTER_MS routes once to the fallback approver
+// (fallback Telegram chat and/or the intent.hold_escalated webhook),
+// audited as HOLD_ESCALATED. Enabled only when a valid delay is set
+// AND a channel can carry it; with no channel the sweep marks nothing,
+// so configuring one later still escalates stale holds.
+const holdEscalationDelay = escalationConfigFromEnv();
+const holdEscalation = {
+  ...holdEscalationDelay,
+  enabled: holdEscalationDelay.enabled && (hasFallbackChat(telegramConfig) || webhookDispatcher.enabled),
+};
 const telegramApi = telegramConfig ? new TelegramApi(telegramConfig.botToken) : null;
 // API-key auth (v0.29.0): off by default (the localhost demo posture);
 // on when RVN_AUTH_ENABLED=true or an operator key is set. The operator
@@ -220,6 +236,15 @@ async function main() {
       (approvalNotifier.enabled || webhookDispatcher.enabled
         ? ''
         : ' (no Telegram notifier or webhook configured — alerts audit only)'),
+  );
+  app.log.info(
+    holdEscalation.enabled
+      ? `hold escalation: escalate to fallback after ${holdEscalation.escalateAfterMs}ms ` +
+          `(fallback chat ${hasFallbackChat(telegramConfig) ? 'configured' : 'not configured'}, ` +
+          `webhook ${webhookDispatcher.enabled ? 'configured' : 'not configured'})`
+      : holdEscalationDelay.enabled
+        ? 'hold escalation: delay set but no fallback chat or webhook configured — escalation will not fire until a channel is configured'
+        : 'hold escalation: disabled (set RVN_HOLD_ESCALATE_AFTER_MS plus TELEGRAM_APPROVAL_FALLBACK_CHAT_ID or a webhook to escalate stale holds to a fallback approver)',
   );
   app.log.info(
     `hold expiry: check every ${holdExpiry.checkIntervalMs}ms (expired holds resolve as DENY with DECISION_EXPIRED)`,
@@ -491,7 +516,7 @@ async function main() {
   const deliverWebhook = async (
     event: WebhookEvent,
     intent: RvnIntent,
-    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: HoldAgingInfo } = {},
+    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: HoldAgingInfo; escalation?: HoldEscalationInfo } = {},
   ): Promise<void> => {
     if (!webhookDispatcher.enabled) return;
     const { delivered, failures } = await webhookDispatcher.deliverDetailed(event, intent, extra);
@@ -1203,6 +1228,14 @@ async function main() {
         // An alert is useful when at least one channel can carry it;
         // with neither configured the sweep still audits HOLD_AGING_ALERT.
         enabled: approvalNotifier.enabled || webhookDispatcher.enabled,
+      },
+      holdEscalation: {
+        // Opt-in (v0.69.0): enabled only with a valid delay and a
+        // channel (fallback chat or webhook) to carry it.
+        enabled: holdEscalation.enabled,
+        escalateAfterMs: holdEscalation.escalateAfterMs,
+        fallbackConfigured: hasFallbackChat(telegramConfig),
+        perAgentFallbackRoutes: telegramConfig ? Object.keys(telegramConfig.fallbackChatIdsByAgent).length : 0,
       },
       holdExpiry: {
         checkIntervalMs: holdExpiry.checkIntervalMs,
@@ -3189,38 +3222,78 @@ async function main() {
   void checkHoldExpiryOnce();
 
   /**
-   * Hold-aging sweep (v0.34.0): re-notify approvers about holds that have
-   * sat unapproved past the threshold, once per hold. The sweep runs on a
-   * small interval inside the server (unref'd, so it never keeps the
-   * process alive on its own) and once at boot, so a restart re-alerts
-   * any hold that aged while the server was down — unless it already
-   * alerted, in which case the persisted flag on the decision skips it.
-   * A sweep failure is logged, never thrown into a request.
+   * Hold-aging + escalation sweeps (v0.34.0 / v0.69.0): re-notify
+   * approvers about holds past the aging threshold, then escalate
+   * holds past the (opt-in, later) escalation delay to the fallback
+   * approver — each exactly once per hold. Both run on the aging
+   * interval (unref'd, so they never keep the process alive on their
+   * own) and once at boot, so a restart re-alerts / escalates holds
+   * that aged while the server was down — unless the persisted flag
+   * on the decision says it already fired. Escalation fetches a fresh
+   * pending list after aging, and both mark functions merge their
+   * flag into the currently stored decision (only while it is still
+   * a hold), so the two flags — and any quorum approvals recorded in
+   * the meantime — can never clobber each other. Sweeps never overlap;
+   * a failure is logged, never thrown into a request.
    */
-  const checkHoldAgingOnce = async (): Promise<void> => {
+  const markHoldFlag = async (
+    intentId: string,
+    flag: 'holdAlertedAtMs' | 'holdEscalatedAtMs',
+    atMs: number,
+  ): Promise<void> => {
+    const current = await store.intents.getDecision(intentId);
+    if (!current || current.kind !== 'REQUIRE_APPROVAL') return;
+    await store.intents.putDecision(intentId, { ...current, [flag]: atMs });
+  };
+  let holdAlertsRunning = false;
+  const checkHoldAlertsOnce = async (): Promise<void> => {
+    if (holdAlertsRunning) return;
+    holdAlertsRunning = true;
     try {
-      const pending = await store.intents.pending();
-      await checkHoldAging(holdAging, {
-        pending,
-        notifyAging: (intent, decision, ageMs) => approvalNotifier.notifyAging(intent, decision, ageMs),
-        deliverWebhook: (event, intent, extra) => deliverWebhook(event, intent, extra),
-        audit: (kind, intentId, agentId, detail) =>
-          store.audit.append(kind as 'HOLD_AGING_ALERT', intentId, agentId, detail),
-        markAlerted: (intentId, decision) =>
-          store.intents.putDecision(intentId, { ...decision, holdAlertedAtMs: Date.now() }),
-        log: (message) => app.log.warn(message),
-      });
-    } catch (err) {
-      app.log.error({ err }, 'hold-aging check failed');
+      try {
+        const pending = await store.intents.pending();
+        await checkHoldAging(holdAging, {
+          pending,
+          notifyAging: (intent, decision, ageMs) => approvalNotifier.notifyAging(intent, decision, ageMs),
+          deliverWebhook: (event, intent, extra) => deliverWebhook(event, intent, extra),
+          audit: (kind, intentId, agentId, detail) =>
+            store.audit.append(kind as 'HOLD_AGING_ALERT', intentId, agentId, detail),
+          markAlerted: (intentId, decision) =>
+            markHoldFlag(intentId, 'holdAlertedAtMs', decision.holdAlertedAtMs ?? Date.now()),
+          log: (message) => app.log.warn(message),
+        });
+      } catch (err) {
+        app.log.error({ err }, 'hold-aging check failed');
+      }
+      if (holdEscalation.enabled) {
+        try {
+          const pending = await store.intents.pending();
+          await checkHoldEscalation(holdEscalation, {
+            pending,
+            notifyEscalation: (intent, decision, ageMs) =>
+              approvalNotifier.notifyEscalation(intent, decision, ageMs),
+            deliverWebhook: (event, intent, extra) => deliverWebhook(event, intent, extra),
+            audit: (kind, intentId, agentId, detail) =>
+              store.audit.append(kind as 'HOLD_ESCALATED', intentId, agentId, detail),
+            markEscalated: (intentId, decision) =>
+              markHoldFlag(intentId, 'holdEscalatedAtMs', decision.holdEscalatedAtMs ?? Date.now()),
+            log: (message) => app.log.warn(message),
+          });
+        } catch (err) {
+          app.log.error({ err }, 'hold-escalation check failed');
+        }
+      }
+    } finally {
+      holdAlertsRunning = false;
     }
   };
   const holdAgingTimer = setInterval(() => {
-    void checkHoldAgingOnce();
+    void checkHoldAlertsOnce();
   }, holdAging.checkIntervalMs);
   holdAgingTimer.unref();
   // Sweep once at boot: holds that aged while the server was down alert
-  // promptly instead of waiting a full interval.
-  void checkHoldAgingOnce();
+  // (and escalate, when enabled) promptly instead of waiting a full interval.
+  void checkHoldAlertsOnce();
 
   /**
    * Dead-letter auto-replay sweep (v0.61.0): when enabled, replay

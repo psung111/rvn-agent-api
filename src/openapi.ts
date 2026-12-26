@@ -56,7 +56,7 @@ export const openApiDocument = {
   openapi: OPENAPI_VERSION,
   info: {
     title: 'rvn-agent-api',
-    version: '0.68.0',
+    version: '0.69.0',
     description:
       'Agent-facing API for Ravencoin assets, with a policy engine in front. ' +
       'Every submit (issue, reissue, sub-asset, unique asset, transfer) is evaluated ' +
@@ -2528,7 +2528,7 @@ export const openApiDocument = {
         description: 'The event body POSTed to webhook endpoints (and stored on a dead letter). Public intent facts only — no secrets. `version` is the payload schema version, also sent as the `x-rvn-version` header.',
         required: ['event', 'version', 'atMs', 'intentId', 'agentId', 'intent'],
         properties: {
-          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging'] },
+          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging', 'intent.hold_escalated'] },
           version: { type: 'integer', const: 1 },
           atMs: { type: 'integer', description: 'Epoch ms when the event was produced (unchanged on replay).' },
           intentId: { type: 'string' },
@@ -2553,6 +2553,7 @@ export const openApiDocument = {
           txid: { type: 'string', description: 'Present on intent.executed.' },
           error: { type: 'string', description: 'Present on intent.execution_failed.' },
           holdAging: { type: 'object', description: 'Present on intent.hold_aging: ageMs plus quorum progress.' },
+          escalation: { type: 'object', description: 'Present on intent.hold_escalated (v0.69.0): ageMs, escalateAfterMs, plus quorum progress.' },
         },
       },
       WebhookTestPayload: {
@@ -2578,7 +2579,7 @@ export const openApiDocument = {
         required: ['id', 'event', 'endpoint', 'payload', 'attempts', 'lastError', 'createdAtMs', 'updatedAtMs', 'replayCount'],
         properties: {
           id: { type: 'string' },
-          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging'] },
+          event: { type: 'string', enum: ['intent.decided', 'intent.executed', 'intent.denied', 'intent.execution_failed', 'intent.hold_aging', 'intent.hold_escalated'] },
           endpoint: { type: 'string', description: 'The endpoint URL that did not accept the event.' },
           payload: { $ref: '#/components/schemas/WebhookPayload' },
           attempts: { type: 'integer', description: 'Total send attempts: original delivery plus replays.' },

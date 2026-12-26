@@ -6,7 +6,10 @@
  * Slice 1: one URL, four event types, HMAC signing. Slice 4 (v0.34.0)
  * adds a fifth: `intent.hold_aging`, fired once per hold that sits
  * unapproved past the configured age threshold (see
- * src/approvals/hold-aging.ts).
+ * src/approvals/hold-aging.ts). Escalation (v0.69.0) adds a sixth,
+ * `intent.hold_escalated`, fired once per hold that sits past the
+ * (later, opt-in) escalation delay and routes to a fallback approver
+ * (see src/approvals/escalation.ts).
  * Slice 2: multiple endpoints with per-event subscriptions. Config comes
  * from the environment:
  *
@@ -16,7 +19,7 @@
  *   RVN_WEBHOOK_SECRET — optional shared secret for the legacy endpoint.
  *   RVN_WEBHOOKS_JSON  — JSON array of endpoints, each
  *                        { url, secret?, events?, agents? } where `events`
- *                        is a subset of the five event types (omitted =
+ *                        is a subset of the six event types (omitted =
  *                        all events) and `agents` is a per-agent filter
  *                        (v0.67.0: exact agentIds, or `*` for all agents;
  *                        omitted = all agents), so a receiver for one
@@ -81,7 +84,8 @@ export type WebhookEvent =
   | 'intent.executed'
   | 'intent.denied'
   | 'intent.execution_failed'
-  | 'intent.hold_aging';
+  | 'intent.hold_aging'
+  | 'intent.hold_escalated';
 
 /** Schema version stamped on every webhook payload (body + header). */
 export const WEBHOOK_PAYLOAD_VERSION = 1 as const;
@@ -117,6 +121,20 @@ export interface WebhookPayload {
       approversTotal?: number;
     };
   };
+  /**
+   * Present on hold-escalated events (v0.69.0): how long the hold has
+   * sat, the escalation delay it crossed, and the quorum progress
+   * when a quorum is in force.
+   */
+  escalation?: {
+    ageMs: number;
+    escalateAfterMs: number;
+    quorum?: {
+      approvalsReceived: number;
+      approvalsRequired: number;
+      approversTotal?: number;
+    };
+  };
 }
 
 export function buildWebhookPayload(
@@ -127,6 +145,7 @@ export function buildWebhookPayload(
     txid?: string;
     error?: string;
     holdAging?: WebhookPayload['holdAging'];
+    escalation?: WebhookPayload['escalation'];
   } = {},
   atMs: number = Date.now(),
 ): WebhookPayload {
@@ -148,6 +167,7 @@ export function buildWebhookPayload(
     ...(extra.txid !== undefined ? { txid: extra.txid } : {}),
     ...(extra.error !== undefined ? { error: extra.error } : {}),
     ...(extra.holdAging !== undefined ? { holdAging: extra.holdAging } : {}),
+    ...(extra.escalation !== undefined ? { escalation: extra.escalation } : {}),
   };
 }
 
@@ -293,6 +313,7 @@ const ALL_EVENTS: WebhookEvent[] = [
   'intent.denied',
   'intent.execution_failed',
   'intent.hold_aging',
+  'intent.hold_escalated',
 ];
 
 function isWebhookEvent(value: unknown): value is WebhookEvent {
@@ -513,7 +534,7 @@ export class WebhookDispatcher {
   async deliver(
     event: WebhookEvent,
     intent: RvnIntent,
-    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging'] } = {},
+    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging']; escalation?: WebhookPayload['escalation'] } = {},
   ): Promise<number> {
     const targets = this.endpointsFor(event, intent.agentId);
     if (targets.length === 0) return 0;
@@ -546,7 +567,7 @@ export class WebhookDispatcher {
   async deliverDetailed(
     event: WebhookEvent,
     intent: RvnIntent,
-    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging'] } = {},
+    extra: { decision?: Decision; txid?: string; error?: string; holdAging?: WebhookPayload['holdAging']; escalation?: WebhookPayload['escalation'] } = {},
   ): Promise<{
     delivered: string[];
     failed: string[];

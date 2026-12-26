@@ -2271,11 +2271,47 @@ and logs the result in CHANGELOG.md.
   exit 0 each, `pnpm test:langchain` ALL GREEN (116 PASS). The backlog
   was down to two items, so five new items were appended below from
   real product needs. The next top item is approval escalation.
-- [ ] **Approval escalation to a fallback approver** — hold-aging
-  reminders go to the same approvers who already ignored the hold: add
-  a policy/env-configured escalation delay after which the reminder
-  also routes to a fallback chat/identity, audited as an escalation,
-  so a vacationing approver cannot stall holds until expiry.
+- [x] 2026-12-26 — v0.69.0 Approval escalation to a fallback approver
+  (item complete): hold-aging reminders went to the same approvers who
+  already ignored the hold; escalation is the opt-in second threshold.
+  New `src/approvals/escalation.ts` — `escalationConfigFromEnv()`
+  (`RVN_HOLD_ESCALATE_AFTER_MS`, 1000..7d; unset or malformed disables
+  escalation, never a guessed default delay), `isHoldEscalationDue()`,
+  and `checkHoldEscalation()` mirroring the aging sweep's failure
+  stance (channel failures never block the other channel, the mark,
+  or the audit; a failed mark is not counted, so the next sweep
+  retries). The server enables it only when a valid delay is set AND
+  a channel can carry it — a fallback Telegram chat
+  (`TELEGRAM_APPROVAL_FALLBACK_CHAT_ID`, per-agent overrides in
+  `TELEGRAM_APPROVAL_FALLBACK_CHAT_IDS_JSON`) and/or a webhook — so
+  with no channel nothing is marked and adding one later still
+  escalates stale holds. A due hold routes once to the fallback chat
+  with the same Approve/Deny buttons (a fallback equal to the agent's
+  primary chat sends nothing — that approver already has the
+  reminder) plus the new subscribable `intent.hold_escalated` webhook
+  event (`{ ageMs, escalateAfterMs, quorum? }`), audited as
+  `HOLD_ESCALATED` with `notified` naming whether the fallback chat
+  actually got it (webhook-only escalation audits `notified: false`).
+  The once is `Decision.holdEscalatedAtMs`, persisted like the aging
+  flag; the combined aging+escalation sweep fetches fresh pending
+  lists and merges each flag into the currently stored decision, so
+  the two flags (and interim quorum approvals) never clobber each
+  other, and sweeps no longer overlap. For a quorum hold the fallback
+  identity must be on the roster to count, like any approver.
+  `/v1/health` reports `holdEscalation`; OpenAPI webhook enums gained
+  the event. No new route or tool: escalation is operator routing,
+  and the adapters already proxy health/audit/pending. Verified with
+  new `pnpm test:hold-escalation` (`demo/hold-escalation-test.ts`, 70
+  checks: opt-in config parsing, due/once logic, fallback routing
+  incl. same-as-primary, sweep failure stances, plus three booted-API
+  legs — fallback+webhook escalates exactly once with both flags
+  persisted and the fallback approver approving, webhook-only fires
+  with `notified: false`, delay-with-no-channel stays disabled and
+  unmarked); `pnpm build` clean, `pnpm demo` green, `pnpm mcp-smoke`
+  all green (fresh API), all 52 `demo/*-test.ts` suites swept
+  individually, exit 0 each, `pnpm test:langchain` ALL GREEN (116
+  PASS). The backlog still holds six items, so none were appended.
+  The next top item is the TypeScript client SDK.
 - [ ] **TypeScript client SDK** — the LangChain adapter serves Python
   agents, but TypeScript agents hand-roll fetch against the OpenAPI
   contract: add a small typed client (same route coverage, DENY as a

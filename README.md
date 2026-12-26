@@ -682,6 +682,33 @@ restart cannot lose it or double-fire it. `/v1/health` reports
 `holdAging` (threshold, interval, whether any channel is configured).
 Verify with `pnpm test:hold-aging`.
 
+## Approval escalation to a fallback approver
+
+Aging reminders go to the same approvers who already ignored the
+hold, so a vacationing approver can stall it until expiry. Escalation
+(v0.69.0) is the opt-in second threshold: set
+`RVN_HOLD_ESCALATE_AFTER_MS` (1000..7d; unset or malformed disables
+it — there is no guessed default) past the aging threshold and inside
+the decision TTL, plus a fallback channel, and a hold still pending
+past the delay routes once to the fallback approver: a Telegram
+message to `TELEGRAM_APPROVAL_FALLBACK_CHAT_ID` (per-agent overrides
+in `TELEGRAM_APPROVAL_FALLBACK_CHAT_IDS_JSON`, same agentId -> chat id
+shape as the primary routes; the bot token and primary chat must also
+be configured) with the same Approve/Deny buttons, plus an
+`intent.hold_escalated` webhook event carrying
+`{ ageMs, escalateAfterMs, quorum? }`. Either channel alone suffices —
+webhook-only escalation audits `notified: false` — but with neither
+configured escalation stays disabled and marks nothing, so adding a
+channel later still escalates stale holds. A fallback chat equal to
+the agent's primary chat sends nothing (that approver already has the
+reminder). The escalation is audited as `HOLD_ESCALATED`, the "once"
+is a flag persisted on the decision like the aging alert, and
+approving or denying clears it. For a quorum hold the fallback
+approver's identity must be on the `quorumApprovers` roster to count,
+exactly like any other approver. `/v1/health` reports
+`holdEscalation` (enabled, delay, whether a fallback chat is
+configured). Verify with `pnpm test:hold-escalation`.
+
 ## Hold expiry
 
 A decision's TTL (`decisionTtlSeconds`, 60s on the default policy) already
@@ -729,9 +756,12 @@ route. Verify with `pnpm test:intent-history`.
 Set `RVN_WEBHOOK_URL` and the API POSTs decision/execution events to it
 as JSON: `intent.decided` (every ALLOW / REQUIRE_APPROVAL / DENY),
 `intent.executed` (with txid), `intent.denied`,
-`intent.execution_failed` (with the error), and `intent.hold_aging`
+`intent.execution_failed` (with the error), `intent.hold_aging`
 (once per hold that sits unapproved past the threshold — see
-Hold-aging alerts; carries the hold's age and quorum progress). Set
+Hold-aging alerts; carries the hold's age and quorum progress), and
+`intent.hold_escalated` (once per hold past the opt-in escalation
+delay — see Approval escalation; carries age, delay, and quorum
+progress). Set
 `RVN_WEBHOOK_SECRET` as well and every delivery carries
 `X-Rvn-Signature: sha256=<hex>` (HMAC-SHA256 over the raw body) plus
 `X-Rvn-Event`, so a receiver can prove the event came from this API.
@@ -743,7 +773,7 @@ stay disabled. `/v1/health` reports `webhooks.configured`. Verify with
 Multiple endpoints + per-agent filtering: `RVN_WEBHOOKS_JSON` is a JSON
 array of `{ url, secret?, events?, agents?, maxAttempts?, retryDelayMs?,
 backoffFactor?, maxDelayMs? }` entries, delivered to alongside the legacy
-`RVN_WEBHOOK_URL` endpoint. `events` subscribes to a subset of the five
+`RVN_WEBHOOK_URL` endpoint. `events` subscribes to a subset of the six
 event types (omitted = all). `agents` (v0.67.0) filters by agent: a list
 of exact agentIds, or `["*"]` for all agents (omitted = all agents), so a
 receiver for one agent never sees another agent's activity. Malformed
